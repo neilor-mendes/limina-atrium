@@ -40,6 +40,16 @@ pub enum Refusal {
     Failed(anyhow::Error),
 }
 
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Unknown => f.write_str("there is no such VM"),
+            Refusal::Conflict(why) => f.write_str(why),
+            Refusal::Failed(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
 impl From<anyhow::Error> for Refusal {
     fn from(e: anyhow::Error) -> Self {
         Refusal::Failed(e)
@@ -89,7 +99,7 @@ impl Control {
         limina::list(&library)
     }
 
-    fn find(&self, id: &str) -> Result<Vm, Refusal> {
+    pub fn find(&self, id: &str) -> Result<Vm, Refusal> {
         let mut found: Vec<Vm> = self.list()?;
         found.retain(|vm| vm.id.as_deref() == Some(id));
         match found.len() {

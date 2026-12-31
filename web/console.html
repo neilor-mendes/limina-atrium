@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console – Atrium</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/xterm.css">
+<script src="/xterm.js" defer></script>
+<script src="/console.js" defer></script>
+</head>
+<body class="console">
+<header>
+  <div>
+    <h1 id="name">Console</h1>
+    <p id="status" class="quiet" role="status">Connecting…</p>
+  </div>
+  <button id="typing" disabled>Allow Typing…</button>
+</header>
+<div id="screen"></div>
+<p class="quiet">A login appears here only if the guest runs one on its serial line: in the VM's Settings, set Serial console to “Display and serial”.</p>
+<dialog id="ask">
+  <h2>Type into this VM's console?</h2>
+  <p>What you type goes straight to the guest, and a guest in trouble may offer a root shell here. While this is on, other programs you run on the Mac can type into it too. It is turned off when you close this page.</p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="yes">Allow Typing</button>
+  </form>
+</dialog>
+</body>
+</html>

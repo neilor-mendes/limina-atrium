@@ -50,6 +50,36 @@ struct Identity {
 struct Hardware {
     cpus: u8,
     memory: String,
+    #[serde(default)]
+    serial_console: Serial,
+}
+
+/// The guest's console on the serial line, as limina has it. A bool is an older definition's.
+#[derive(Default, Deserialize)]
+#[serde(untagged)]
+enum Serial {
+    #[default]
+    Unset,
+    Old(bool),
+    Named(SerialConsole),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SerialConsole {
+    Off,
+    Both,
+    Only,
+}
+
+impl Serial {
+    fn now(&self) -> SerialConsole {
+        match self {
+            Serial::Unset | Serial::Old(false) => SerialConsole::Off,
+            Serial::Old(true) => SerialConsole::Only,
+            Serial::Named(s) => *s,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,6 +125,7 @@ pub struct Settings {
     pub folder: String,
     pub cpus: u8,
     pub memory: String,
+    pub serial_console: SerialConsole,
     /// 0 is any free port. `None` without a network that has one.
     pub ssh_port: Option<u16>,
     pub disks: Vec<DiskView>,
@@ -137,6 +168,7 @@ pub enum Change {
         name: Option<String>,
         cpus: Option<u8>,
         memory: Option<String>,
+        serial_console: Option<SerialConsole>,
         ssh_port: Option<u16>,
     },
     GrowDisk {
@@ -170,6 +202,7 @@ impl Change {
             Change::Set {
                 cpus: None,
                 memory: None,
+                serial_console: None,
                 ..
             }
         )
@@ -199,6 +232,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         name: def.identity.name.filter(|n| !n.is_empty()),
         folder: folder.to_string_lossy().into_owned(),
         cpus: def.hardware.cpus,
+        serial_console: def.hardware.serial_console.now(),
         memory: def.hardware.memory,
         ssh_port: def
             .networks
@@ -245,8 +279,24 @@ pub fn change(bundle: &Path, revision: &str, change: Change) -> Result<(), Refus
             name,
             cpus,
             memory,
+            serial_console,
             ssh_port,
-        } => set(&mut doc, &def, name, cpus, memory, ssh_port)?,
+        } => {
+            set(&mut doc, &def, name, cpus, memory, ssh_port)?;
+            if let Some(serial) = serial_console.filter(|s| *s != def.hardware.serial_console.now())
+            {
+                let name = match serial {
+                    SerialConsole::Off => "off",
+                    SerialConsole::Both => "both",
+                    SerialConsole::Only => "only",
+                };
+                put(
+                    section(&mut doc, "hardware")?,
+                    "serial_console",
+                    value(name),
+                );
+            }
+        }
         Change::GrowDisk { index, size } => {
             let disk = def.disks.get(index).context("there is no such disk")?;
             if let Some(why) = view(bundle, disk).fixed {
@@ -780,6 +830,24 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     }
 
     #[test]
+    fn the_serial_console_is_set_by_name_whatever_wrote_it() {
+        let vm = Vm::with(&TOML.replace("future", "serial_console = true\nfuture"));
+        assert_eq!(
+            read(vm.0.path()).unwrap().serial_console,
+            SerialConsole::Only
+        );
+        vm.change(r#"{"do":"set","serial_console":"only"}"#)
+            .unwrap();
+        assert!(
+            vm.toml().contains("serial_console = true"),
+            "nothing changed"
+        );
+        vm.change(r#"{"do":"set","serial_console":"both"}"#)
+            .unwrap();
+        assert!(vm.toml().contains("serial_console = \"both\""));
+    }
+
+    #[test]
     fn values_limina_would_not_take_are_refused() {
         let vm = Vm::new();
         for bad in [
@@ -828,6 +896,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         assert_eq!(read(vm.0.path()).unwrap().open, Open::Outside);
         for kept in [
             r#"{"do":"set","cpus":2}"#,
+            r#"{"do":"set","serial_console":"both"}"#,
             r#"{"do":"grow-disk","index":0,"size":"1G"}"#,
             r#"{"do":"detach-cdrom","index":0}"#,
         ] {

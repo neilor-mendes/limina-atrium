@@ -212,18 +212,44 @@ fn supervisor(bundle: &Path) -> Option<i32> {
 /// Ask the supervisor `pid` about its VM, on the socket it answers other processes of this user.
 fn ask(pid: i32) -> Result<Told> {
     anyhow::ensure!(pid > 0, "no pid to ask");
-    let socket = std::env::temp_dir().join(format!("limina-vm-{pid}.sock"));
-    let mut stream = UnixStream::connect(socket)?;
+    let mut told = Told::default();
+    for line in request(&socket(pid), "info")? {
+        told.apply(&line);
+    }
+    Ok(told)
+}
+
+/// Where the supervisor `pid` answers about its VM, and hands out its serial line.
+pub fn socket(pid: i32) -> PathBuf {
+    std::env::temp_dir().join(format!("limina-vm-{pid}.sock"))
+}
+
+/// Where it takes `limina debug`'s requests.
+pub fn debug_socket(pid: i32) -> PathBuf {
+    std::env::temp_dir().join(format!("limina-debug-{pid}.sock"))
+}
+
+/// Ask what `limina debug` would of the supervisor `pid`.
+pub fn debug(pid: i32, what: &str) -> Result<Vec<String>> {
+    request(&debug_socket(pid), what)
+}
+
+/// One request, and the lines of its answer: they end with `ok`, or with why not.
+fn request(socket: &Path, what: &str) -> Result<Vec<String>> {
+    let mut stream = UnixStream::connect(socket).context("the VM does not answer")?;
     stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     stream.set_write_timeout(Some(ANSWER_TIMEOUT))?;
-    stream.write_all(b"info\n")?;
-    let mut told = Told::default();
+    stream.write_all(format!("{what}\n").as_bytes())?;
+    let mut answer = Vec::new();
     for line in BufReader::new(stream).lines() {
         let line = line?;
         if line == "ok" {
-            return Ok(told);
+            return Ok(answer);
         }
-        told.apply(&line);
+        if let Some(why) = line.strip_prefix("err ") {
+            anyhow::bail!("{why}");
+        }
+        answer.push(line);
     }
     anyhow::bail!("the answer ended early")
 }

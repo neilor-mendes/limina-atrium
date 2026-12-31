@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -21,6 +22,7 @@ use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::console::{self, Levers};
 use crate::control::{Control, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
@@ -41,6 +43,7 @@ pub struct Shared {
     pub port: u16,
     /// What this Mac is called, for the page to say which one it shows.
     pub name: String,
+    pub levers: Levers,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
     sessions: Mutex<HashMap<String, Session>>,
 }
@@ -54,6 +57,7 @@ impl Shared {
             keys,
             port,
             name,
+            levers: Levers::default(),
             sessions: Mutex::default(),
         })
     }
@@ -62,7 +66,7 @@ impl Shared {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn signed_in(&self, headers: &HeaderMap) -> anyhow::Result<bool> {
+    pub fn signed_in(&self, headers: &HeaderMap) -> anyhow::Result<bool> {
         if let Some(given) = headers.get(header::AUTHORIZATION) {
             let secret = given.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
             return Ok(match secret {
@@ -112,11 +116,12 @@ impl From<anyhow::Error> for Failure {
 
 impl From<Refusal> for Failure {
     fn from(r: Refusal) -> Self {
-        match r {
-            Refusal::Unknown => Failure(StatusCode::NOT_FOUND, "there is no such VM".into()),
-            Refusal::Conflict(why) => Failure(StatusCode::CONFLICT, why),
-            Refusal::Failed(e) => Failure(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
-        }
+        let status = match r {
+            Refusal::Unknown => StatusCode::NOT_FOUND,
+            Refusal::Conflict(_) => StatusCode::CONFLICT,
+            Refusal::Failed(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        };
+        Failure(status, r.to_string())
     }
 }
 
@@ -125,6 +130,7 @@ pub fn router(app: App) -> Router {
         .route("/api/vms", get(vms))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
+        .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/settings", get(settings).post(change))
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
@@ -140,6 +146,19 @@ pub fn router(app: App) -> Router {
             "/style.css",
             get(|| asset("text/css", include_str!("../web/style.css"))),
         )
+        .route("/console", get(console_page))
+        .route(
+            "/console.js",
+            get(|| asset("text/javascript", include_str!("../web/console.js"))),
+        )
+        .route(
+            "/xterm.js",
+            get(|| asset("text/javascript", include_str!("../web/vendor/xterm.js"))),
+        )
+        .route(
+            "/xterm.css",
+            get(|| asset("text/css", include_str!("../web/vendor/xterm.css"))),
+        )
         .route("/api/session", post(sign_in).delete(sign_out))
         .merge(guarded)
         .layer(DefaultBodyLimit::max(4 << 10))
@@ -152,6 +171,19 @@ async fn asset(kind: &'static str, body: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, kind)], body)
 }
 
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+                      form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+/// The terminal writes style sheets of its own.
+const CONSOLE_POLICY: &str = "default-src 'none'; script-src 'self'; \
+                              style-src 'self' 'unsafe-inline'; connect-src 'self'; \
+                              form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+async fn console_page() -> impl IntoResponse {
+    let policy = [(header::CONTENT_SECURITY_POLICY, CONSOLE_POLICY)];
+    let page = asset("text/html", include_str!("../web/console.html")).await;
+    (policy, page)
+}
+
 /// Refuse a request meant for another name, or sent by another site's page, and say on every
 /// answer what a browser may do with it.
 async fn addressed_here(State(app): State<App>, request: Request, next: Next) -> Response {
@@ -162,12 +194,10 @@ async fn addressed_here(State(app): State<App>, request: Request, next: Next) ->
         next.run(request).await
     };
     let headers = response.headers_mut();
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(POLICY));
     for (name, value) in [
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-        ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, "no-store"),
@@ -194,7 +224,10 @@ fn is_ours(headers: &HeaderMap, method: &Method, port: u16) -> Result<(), &'stat
         Some(origin) if origin != format!("http://{host}") => {
             Err("the request comes from another site")
         }
-        None if method != Method::GET && headers.contains_key(header::COOKIE) => {
+        // Opening a WebSocket is a GET, and does more than read.
+        None if (method != Method::GET || headers.contains_key(header::UPGRADE))
+            && headers.contains_key(header::COOKIE) =>
+        {
             Err("the request does not say where it comes from")
         }
         _ => Ok(()),
@@ -287,6 +320,16 @@ async fn stop(
     blocking(app, move |c| c.stop(&id, body.force))
         .await
         .map(Json)
+}
+
+async fn open_console(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.max_message_size(64 << 10)
+        .on_upgrade(move |ws| console::serve(ws, app, id, headers))
 }
 
 async fn settings(

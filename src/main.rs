@@ -2,6 +2,7 @@
 
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
+mod console;
 mod control;
 mod keys;
 mod limina;

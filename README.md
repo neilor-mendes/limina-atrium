@@ -1,8 +1,8 @@
 # Atrium
 
 A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version
-lists them, starts, resumes and stops them, and changes their settings and drives, from a browser on
-the same Mac.
+lists them, starts, resumes and stops them, changes their settings and drives, and shows
+their serial console, from a browser on the same Mac.
 
 It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build.
 
@@ -47,12 +47,13 @@ What this does and does not protect:
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | make one change; answers the settings after it |
+| `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
 
 A change names the `revision` it was made to, and is refused with 409 if the VM's definition is
 another by then:
 
 ```json
-{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0}
+{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0, "serial_console": "both"}
 {"revision": "…", "do": "grow-disk", "index": 0, "size": "64G"}
 {"revision": "…", "do": "new-disk", "size": "32G"}
 {"revision": "…", "do": "attach-disk", "path": "/Users/me/data.raw"}
@@ -75,6 +76,23 @@ thing.
 - Detaching leaves the image where it is. The first disk stays attached.
 - Comments in `vm.toml`, and settings Atrium does not know, are kept.
 
+## Serial console
+
+It shows the firmware, the boot menu and whatever the guest prints on its serial line, and goes on
+from one start to the next. While the VM is stopped it shows the end of its last run. Most guests
+use only their display: set **Serial console** in Settings to have Linux print, and offer a login,
+here.
+
+It only watches until you allow typing. limina keeps typing off because the line can be a root
+shell, and its switch (`limina debug <vm> lever console-input`) is for the whole VM: while it is on,
+any program running as you can type there. Atrium turns it off again when the last console that
+types is closed, or when Atrium is ended. If Atrium is killed outright it stays on until the VM
+stops.
+
+On the WebSocket, binary messages are the line's bytes in either direction. The text messages `type`
+and `watch` ask to type and to stop; those from the server are JSON, saying whether the line is
+live and whether typing is on.
+
 ## How it is built
 
 - `src/limina.rs`: the part of limina that finds VMs and reads their state, carried over because
@@ -83,16 +101,18 @@ thing.
 - `src/settings.rs`: changes `vm.toml` and the disk images, by the rules of limina's own Settings
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/server.rs`: the keys, and the HTTP side.
-- `web/`: the page, plain files built into the program.
+- `src/console.rs`: the serial console, from the supervisor's own socket.
+- `web/`: the page, plain files built into the program. The terminal is
+  [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
 
 `cargo test` runs without Limina.app, against a stand-in for its command.
 
 ## Next
 
-1. The serial console.
-2. TLS, then several servers in one page.
-3. A trial of the VM's screen in the browser, measured before it is built on.
+1. TLS, then several servers in one page.
+2. A trial of the VM's screen in the browser, measured before it is built on.
 
 ## License
 
-GPL-2.0-only WITH LicenseRef-limina-exception, as limina, whose code is in it. See `LICENSES/`.
+GPL-2.0-only WITH LicenseRef-limina-exception, as limina, whose code is in it. See `LICENSES/`,
+which also has xterm.js's (MIT).

@@ -104,6 +104,9 @@ function draw() {
       return at;
     };
     row.querySelector(".open-settings").hidden = !vm.id;
+    const console = row.querySelector(".open-console");
+    console.hidden = !vm.id;
+    console.href = `/console?vm=${encodeURIComponent(vm.id)}`;
     button(".start", atRest).textContent = vm.state === "suspended" ? "Resume" : "Start";
     button(".stop", vm.state === "running" || vm.state === "paused-disk-full");
     button(".force", !atRest && vm.state !== "parked");
@@ -208,6 +211,7 @@ function take(answer, fields) {
     $("set-cpus").value = answer.cpus;
     $("set-memory").value = answer.memory;
     $("set-ssh").value = answer.ssh_port ?? "";
+    $("set-serial").value = answer.serial_console;
     $("saved").textContent = "";
   }
   for (const at of document.querySelectorAll(".ssh")) at.hidden = answer.ssh_port === null;
@@ -220,7 +224,7 @@ function take(answer, fields) {
 function allow() {
   const all = shown.open === "all";
   const outside = shown.open !== "nothing";
-  for (const at of $("settings").querySelectorAll("input, button")) at.disabled = !all;
+  for (const at of $("settings").querySelectorAll("input, select, button")) at.disabled = !all;
   $("settings-close").disabled = false;
   for (const id of ["set-name", "set-ssh", "save"]) $(id).disabled = !outside;
   if (shown.ssh_port === null) $("set-ssh").disabled = true;
@@ -275,7 +279,7 @@ async function change(what) {
   const id = editing;
   $("settings-error").textContent = "";
   $("saved").textContent = "";
-  for (const at of $("settings").querySelectorAll("input, button")) at.disabled = true;
+  for (const at of $("settings").querySelectorAll("input, select, button")) at.disabled = true;
   $("settings-close").disabled = false;
   const path = `/api/vms/${encodeURIComponent(id)}/settings`;
   let error = null;
@@ -306,7 +310,7 @@ $("general").onsubmit = async (event) => {
   event.preventDefault();
   const what = { do: "set", name: $("set-name").value };
   if (shown.ssh_port !== null) what.ssh_port = Number($("set-ssh").value);
-  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value });
+  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value });
   if (await change(what)) $("saved").textContent = "Saved";
 };
 
