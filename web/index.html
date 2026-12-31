@@ -29,14 +29,71 @@
     <p id="empty" class="quiet" hidden>There are no VMs on this Mac yet. Make one in Limina.</p>
   </main>
 </div>
-<dialog id="force">
-  <h2 id="force-title"></h2>
-  <p>It ends at once, as if its power were cut. What the guest has not saved is lost.</p>
+<dialog id="ask">
+  <h2 id="ask-title"></h2>
+  <p id="ask-text"></p>
   <form method="dialog">
     <button value="cancel" autofocus>Cancel</button>
-    <button value="force" class="danger">Force Stop</button>
+    <button value="yes" id="ask-yes"></button>
   </form>
 </dialog>
+<dialog id="settings" aria-labelledby="settings-title">
+  <header>
+    <h2 id="settings-title"></h2>
+    <button id="settings-close" autofocus>Close</button>
+  </header>
+  <p id="settings-note" class="banner" hidden></p>
+  <p id="settings-error" class="error" role="alert"></p>
+  <form id="general" class="fields">
+    <label for="set-name">Name</label>
+    <input id="set-name" maxlength="100" autocomplete="off">
+    <label for="set-cpus">CPUs</label>
+    <div><input id="set-cpus" type="number" min="1" max="255" required aria-describedby="hint-cpus"> <span id="hint-cpus" class="quiet"></span></div>
+    <label for="set-memory">Memory</label>
+    <div><input id="set-memory" required autocomplete="off" aria-describedby="hint-memory"> <span id="hint-memory" class="quiet"></span></div>
+    <label for="set-ssh" class="ssh">SSH port</label>
+    <div class="ssh"><input id="set-ssh" type="number" min="0" max="65535" required aria-describedby="hint-ssh"> <span id="hint-ssh" class="quiet">0 picks a free one</span></div>
+    <div class="save"><button id="save" class="primary">Save</button> <span id="saved" class="quiet" role="status"></span></div>
+  </form>
+  <section>
+    <h3>Disks</h3>
+    <ul id="disks" class="drives"></ul>
+    <form id="new-disk" class="inline">
+      <label for="new-disk-size">New blank disk</label>
+      <input id="new-disk-size" class="size" value="32G" required autocomplete="off">
+      <button>Create</button>
+      <span id="free" class="quiet"></span>
+    </form>
+    <form id="attach-disk" class="inline">
+      <label for="attach-disk-path">Disk image on the Mac</label>
+      <input id="attach-disk-path" class="path" placeholder="/Users/me/data.raw" required autocomplete="off" spellcheck="false">
+      <button>Attach</button>
+    </form>
+  </section>
+  <section>
+    <h3>CD-ROMs</h3>
+    <ul id="cdroms" class="drives"></ul>
+    <form id="attach-cdrom" class="inline">
+      <label for="attach-cdrom-path">ISO image on the Mac</label>
+      <input id="attach-cdrom-path" class="path" placeholder="/Users/me/Downloads/debian.iso" required autocomplete="off" spellcheck="false">
+      <button>Attach</button>
+    </form>
+  </section>
+  <p class="quiet">Disks and CD-ROMs change at once, without Save. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts.</p>
+</dialog>
+<template id="drive">
+  <li>
+    <div class="about">
+      <p class="drive-path"></p>
+      <p class="detail"></p>
+    </div>
+    <form class="grow inline">
+      <input class="size" placeholder="64G" required autocomplete="off">
+      <button>Grow…</button>
+    </form>
+    <button class="detach">Detach…</button>
+  </li>
+</template>
 <template id="row">
   <li>
     <span class="dot" aria-hidden="true"></span>
@@ -46,6 +103,7 @@
       <p class="error" role="alert"></p>
     </div>
     <div class="actions">
+      <button class="open-settings">Settings</button>
       <button class="force">Force Stop…</button>
       <button class="stop">Stop</button>
       <button class="start primary">Start</button>

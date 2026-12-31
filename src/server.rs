@@ -24,6 +24,7 @@ use serde_json::json;
 use crate::control::{Control, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
+use crate::settings::{Change, Settings};
 
 const COOKIE: &str = "atrium_session";
 /// How long a browser stays signed in.
@@ -124,6 +125,7 @@ pub fn router(app: App) -> Router {
         .route("/api/vms", get(vms))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
+        .route("/api/vms/{id}/settings", get(settings).post(change))
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
         .route(
@@ -287,6 +289,30 @@ async fn stop(
         .map(Json)
 }
 
+async fn settings(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Settings>, Failure> {
+    blocking(app, move |c| c.settings(&id)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct ChangeTo {
+    revision: String,
+    #[serde(flatten)]
+    change: Change,
+}
+
+async fn change(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<ChangeTo>,
+) -> Result<Json<Settings>, Failure> {
+    blocking(app, move |c| c.change(&id, &body.revision, body.change))
+        .await
+        .map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +373,8 @@ mod tests {
             ("GET", "/api/vms"),
             ("POST", "/api/vms/u/start"),
             ("POST", "/api/vms/u/stop"),
+            ("GET", "/api/vms/u/settings"),
+            ("POST", "/api/vms/u/settings"),
         ] {
             for headers in [
                 &[][..],
@@ -443,5 +471,20 @@ mod tests {
         let (status, _, body) = send(&site, "POST", "/api/vms/u/stop", &auth, force).await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains(r#""state":"stopped""#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn settings_are_changed_over_http_by_the_revision_shown() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let path = "/api/vms/u/settings";
+        let (_, _, body) = send(&site, "GET", path, &auth, "").await;
+        let shown: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let asked = json!({ "revision": shown["revision"], "do": "set", "cpus": 2 }).to_string();
+        let (status, _, body) = send(&site, "POST", path, &auth, &asked).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains(r#""cpus":2"#), "{body}");
+        assert_eq!(send(&site, "POST", path, &auth, &asked).await.0, 409);
     }
 }

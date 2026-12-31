@@ -6,6 +6,7 @@ mod control;
 mod keys;
 mod limina;
 mod server;
+mod settings;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;

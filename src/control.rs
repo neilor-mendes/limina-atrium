@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::limina::{self, State, Vm};
+use crate::settings::{self, Change, Settings};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 
@@ -52,6 +53,8 @@ pub struct Control {
     /// a second SIGTERM, which it takes as "kill the guest now". Held while a request is carried
     /// out, so two at once are one after the other.
     asked: Mutex<HashMap<String, i32>>,
+    /// Held while a definition is changed: it is read, compared and replaced.
+    editing: Mutex<()>,
 }
 
 /// The `limina` to run: the one given, else the installed app's.
@@ -73,6 +76,7 @@ impl Control {
             limina,
             library,
             asked: Mutex::default(),
+            editing: Mutex::default(),
         }
     }
 
@@ -102,6 +106,18 @@ impl Control {
                     .join(", ")
             ))),
         }
+    }
+
+    pub fn settings(&self, id: &str) -> Result<Settings, Refusal> {
+        Ok(settings::read(&self.find(id)?.path)?)
+    }
+
+    /// Make one change to a VM's definition or drives, and answer it as it is after.
+    pub fn change(&self, id: &str, revision: &str, change: Change) -> Result<Settings, Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let path = self.find(id)?.path;
+        settings::change(&path, revision, change)?;
+        Ok(settings::read(&path)?)
     }
 
     /// Start or resume the VM, and wait until it is up.

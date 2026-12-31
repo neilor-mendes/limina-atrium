@@ -1,7 +1,8 @@
 # Atrium
 
 A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version
-lists them and starts, resumes and stops them, from a browser on the same Mac.
+lists them, starts, resumes and stops them, and changes their settings and drives, from a browser on
+the same Mac.
 
 It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build.
 
@@ -44,17 +45,43 @@ What this does and does not protect:
 | `GET /api/vms` | the server's name, and its VMs with their state |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
+| `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
+| `POST /api/vms/{id}/settings` | make one change; answers the settings after it |
+
+A change names the `revision` it was made to, and is refused with 409 if the VM's definition is
+another by then:
+
+```json
+{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0}
+{"revision": "…", "do": "grow-disk", "index": 0, "size": "64G"}
+{"revision": "…", "do": "new-disk", "size": "32G"}
+{"revision": "…", "do": "attach-disk", "path": "/Users/me/data.raw"}
+{"revision": "…", "do": "detach-disk", "index": 1}
+{"revision": "…", "do": "attach-cdrom", "path": "/Users/me/debian.iso"}
+{"revision": "…", "do": "detach-cdrom", "index": 0}
+```
 
 `id` is the UUID in the VM's definition. A POST with a body needs `Content-Type: application/json`.
 
 A VM that needs your agreement to something, such as reaching a new file, is not started: agree in
-Limina on the Mac, then start it here.
+Limina on the Mac, then start it here. Attaching an image from outside the VM's own folder is such a
+thing.
+
+## Settings and drives
+
+- A VM has to be stopped. A suspended one lets only its name and SSH port change.
+- A disk only grows, and only a raw image. The guest's partition and file system are grown in the
+  guest.
+- Detaching leaves the image where it is. The first disk stays attached.
+- Comments in `vm.toml`, and settings Atrium does not know, are kept.
 
 ## How it is built
 
 - `src/limina.rs`: the part of limina that finds VMs and reads their state, carried over because
   limina keeps it in a binary. It names the commit it came from. It only reads.
 - `src/control.rs`: starts and stops through the `limina` command, so limina's checks apply.
+- `src/settings.rs`: changes `vm.toml` and the disk images, by the rules of limina's own Settings
+  window, since its command has no verb for that.
 - `src/keys.rs`, `src/server.rs`: the keys, and the HTTP side.
 - `web/`: the page, plain files built into the program.
 
@@ -62,7 +89,7 @@ Limina on the Mac, then start it here.
 
 ## Next
 
-1. Settings, disks and the serial console.
+1. The serial console.
 2. TLS, then several servers in one page.
 3. A trial of the VM's screen in the browser, measured before it is built on.
 

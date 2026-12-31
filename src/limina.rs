@@ -7,8 +7,7 @@
 //! limina's own code for this is in a binary, so it cannot be depended on. This is the part of it
 //! Atrium needs, from `crates/limina/src/vmlib/{bundle,runtime,resume}.rs`,
 //! `crates/limina/src/runtime_ctl.rs` and `crates/limina-debug/src/wire.rs` at b0f2aa44. It only
-//! reads. Whatever changes a VM goes through the `limina` command (`crate::control`), so its
-//! checks and its questions stay in one place.
+//! reads; `crate::control` starts and stops, and `crate::settings` changes a definition.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -188,7 +187,7 @@ fn state(up: Option<&Told>, session: bool) -> State {
 }
 
 /// Whether there is a suspended session: its snapshot, or one that has not got its name yet.
-fn has_session(bundle: &Path) -> bool {
+pub fn has_session(bundle: &Path) -> bool {
     let run = bundle.join("run");
     ["snapshot.bin", "snapshot.bin.new"]
         .iter()

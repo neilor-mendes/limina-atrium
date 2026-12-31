@@ -24,7 +24,7 @@ code { font: 13px ui-monospace, monospace; }
 button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 6px 14px; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--bad); }
-button:disabled { opacity: .5; cursor: default; }
+button:disabled, input:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #sign-in { min-height: 100dvh; display: grid; place-items: center; padding: 20px; }
 #sign-in-form { width: min(360px, 100%); display: grid; gap: 12px; }
@@ -47,7 +47,30 @@ li[data-state="suspended"] .dot, li[data-state="parked"] .dot { background: none
 dialog { max-width: 400px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: inherit; padding: 20px; }
 dialog p { margin: 8px 0 18px; }
 dialog form { display: flex; justify-content: flex-end; gap: 8px; }
+dialog h3 { font-size: 15px; margin: 22px 0 8px; }
+#settings { width: min(720px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); }
+#settings p { margin: 0; }
+#settings > .error, #settings > .banner { margin-bottom: 14px; }
+#settings > p:last-child { margin-top: 20px; }
+#settings input { width: auto; max-width: 100%; }
+#settings header { margin-bottom: 16px; }
+#settings header h2 { overflow-wrap: anywhere; font-size: 18px; }
+.fields { display: grid !important; grid-template-columns: max-content 1fr; justify-content: start !important; align-items: center; gap: 10px 14px !important; }
+#set-name { width: 100% !important; }
+#set-cpus, #set-ssh, #set-memory { width: 100px !important; }
+.save { grid-column: 2; }
+.drives { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 8px; }
+.drives:empty { display: none; }
+.drives li { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px; }
+.detach { justify-self: end; }
+.drive-path { overflow-wrap: anywhere; }
+dialog form.inline { justify-content: flex-start; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.drives form.inline { margin: 0; }
+#settings .size { width: 84px; }
+#settings .path { flex: 1; min-width: 200px; }
 @media (max-width: 560px) {
+  .drives li { grid-template-columns: 1fr auto; }
+  .drives .about { grid-column: 1 / -1; }
   li { grid-template-columns: auto 1fr; }
   .actions { grid-column: 2; flex-wrap: wrap; }
 }
