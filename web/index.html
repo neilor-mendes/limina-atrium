@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atrium</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main id="sign-in" hidden>
+  <form id="sign-in-form">
+    <h1>Atrium</h1>
+    <label for="key">Key</label>
+    <input id="key" type="password" autocomplete="current-password" required>
+    <p id="sign-in-error" class="error" role="alert"></p>
+    <button class="primary">Sign In</button>
+    <p class="quiet">No key? Make one in a terminal on the Mac: <code>atrium key create my-browser</code></p>
+  </form>
+</main>
+<div id="center" hidden>
+  <header>
+    <h1 id="server"></h1>
+    <button id="sign-out">Sign Out</button>
+  </header>
+  <main>
+    <p id="offline" class="banner" role="status" hidden></p>
+    <ul id="vms"></ul>
+    <p id="empty" class="quiet" hidden>There are no VMs on this Mac yet. Make one in Limina.</p>
+  </main>
+</div>
+<dialog id="force">
+  <h2 id="force-title"></h2>
+  <p>It ends at once, as if its power were cut. What the guest has not saved is lost.</p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="force" class="danger">Force Stop</button>
+  </form>
+</dialog>
+<template id="row">
+  <li>
+    <span class="dot" aria-hidden="true"></span>
+    <div class="about">
+      <h2 class="name"></h2>
+      <p class="detail"></p>
+      <p class="error" role="alert"></p>
+    </div>
+    <div class="actions">
+      <button class="force">Force Stop…</button>
+      <button class="stop">Stop</button>
+      <button class="start primary">Start</button>
+    </div>
+  </li>
+</template>
+</body>
+</html>

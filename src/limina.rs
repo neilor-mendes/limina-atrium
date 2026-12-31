@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+// Copyright © 2026 Gustavo Noronha Silva
+// Carried over from limina and cut down for Atrium.
+
+//! The limina VMs on this Mac: which there are and what each is doing.
+//!
+//! limina's own code for this is in a binary, so it cannot be depended on. This is the part of it
+//! Atrium needs, from `crates/limina/src/vmlib/{bundle,runtime,resume}.rs`,
+//! `crates/limina/src/runtime_ctl.rs` and `crates/limina-debug/src/wire.rs` at b0f2aa44. It only
+//! reads. Whatever changes a VM goes through the `limina` command (`crate::control`), so its
+//! checks and its questions stay in one place.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+const BUNDLE_EXT: &str = "liminavm";
+
+/// How long a supervisor gets to say what its VM is doing. It answers in milliseconds.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
+
+fn app_support_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.unwrap_or_default()
+        .join("Library/Application Support/Limina")
+}
+
+/// Where limina keeps its VMs: `$LIMINA_VM_LIBRARY`, else `[library] path` in its config, else
+/// the default. Read each time, since the config can change while Atrium runs.
+pub fn library_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LIMINA_VM_LIBRARY") {
+        return PathBuf::from(dir);
+    }
+    let config = std::env::var_os("LIMINA_CONFIG")
+        .map_or_else(|| app_support_dir().join("config.toml"), PathBuf::from);
+    configured_library(&config).unwrap_or_else(|| app_support_dir().join("VMs"))
+}
+
+fn configured_library(config: &Path) -> Option<PathBuf> {
+    let table: toml::Table = std::fs::read_to_string(config).ok()?.parse().ok()?;
+    let path = PathBuf::from(table.get("library")?.get("path")?.as_str()?);
+    path.is_absolute().then_some(path)
+}
+
+/// The settings of `vm.toml` Atrium shows. What else is in it is limina's business.
+#[derive(Debug, Deserialize)]
+struct Definition {
+    identity: Identity,
+    hardware: Hardware,
+}
+
+#[derive(Debug, Deserialize)]
+struct Identity {
+    name: Option<String>,
+    uuid: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Hardware {
+    cpus: u32,
+    memory: String,
+}
+
+/// What a VM is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    Stopped,
+    /// Stopped, with a session its next start resumes.
+    Suspended,
+    Running,
+    /// The Mac has no room for what the guest writes to its disk.
+    PausedDiskFull,
+    /// Suspended, with its window still waiting on the Mac.
+    Parked,
+    Stopping,
+}
+
+/// What a running VM costs the Mac.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub held_mib: u64,
+    /// Thousandths of the whole Mac.
+    pub cpu_permille: u32,
+}
+
+/// What a supervisor says of its VM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Told {
+    parked: bool,
+    stopping: bool,
+    disk_full: bool,
+    ssh_port: Option<u16>,
+    address: Option<String>,
+    usage: Option<Usage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Vm {
+    /// The definition's UUID, the same whatever the VM is called or wherever it is moved. `None`
+    /// when the definition cannot be read, and then nothing can be asked of the VM.
+    pub id: Option<String>,
+    pub name: String,
+    pub state: State,
+    pub cpus: Option<u32>,
+    pub memory: Option<String>,
+    pub ssh_port: Option<u16>,
+    pub address: Option<String>,
+    pub usage: Option<Usage>,
+    /// Why the definition cannot be read.
+    pub problem: Option<String>,
+    #[serde(skip)]
+    pub path: PathBuf,
+    /// Its supervisor, while it has one; 0 when the pidfile does not say.
+    #[serde(skip)]
+    pub pid: Option<i32>,
+}
+
+/// Every VM in `library`, by name. No library is one with nothing in it yet.
+pub fn list(library: &Path) -> Result<Vec<Vm>> {
+    let entries = match std::fs::read_dir(library) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", library.display())),
+    };
+    let mut vms: Vec<Vm> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir() && p.extension().is_some_and(|e| e == BUNDLE_EXT))
+        .map(|p| read(&p))
+        .collect();
+    vms.sort_by_key(|vm| vm.name.to_lowercase());
+    Ok(vms)
+}
+
+/// The VM in the bundle at `path`, as it is now.
+pub fn read(path: &Path) -> Vm {
+    let definition = std::fs::read_to_string(path.join("vm.toml"))
+        .context("vm.toml cannot be read")
+        .and_then(|t| toml::from_str::<Definition>(&t).context("vm.toml does not parse"));
+    let folder = path.file_stem().unwrap_or_default().to_string_lossy();
+    let pid = supervisor(path);
+    let told = pid.map(|pid| ask(pid).unwrap_or_default());
+    let state = state(told.as_ref(), has_session(path));
+    let told = told.unwrap_or_default();
+    let mut vm = Vm {
+        id: None,
+        name: folder.into_owned(),
+        state,
+        cpus: None,
+        memory: None,
+        ssh_port: told.ssh_port,
+        address: told.address,
+        usage: told.usage,
+        problem: None,
+        path: path.to_path_buf(),
+        pid,
+    };
+    match definition {
+        Ok(d) => {
+            vm.id = Some(d.identity.uuid);
+            if let Some(name) = d.identity.name.filter(|n| !n.is_empty()) {
+                vm.name = name;
+            }
+            vm.cpus = Some(d.hardware.cpus);
+            vm.memory = Some(d.hardware.memory);
+        }
+        Err(e) => vm.problem = Some(format!("{e:#}")),
+    }
+    vm
+}
+
+fn state(up: Option<&Told>, session: bool) -> State {
+    match up {
+        Some(t) if t.stopping => State::Stopping,
+        Some(t) if t.parked => State::Parked,
+        Some(t) if t.disk_full => State::PausedDiskFull,
+        // A session on disk under a live supervisor is one it is writing, or has just resumed.
+        Some(_) => State::Running,
+        None if session => State::Suspended,
+        None => State::Stopped,
+    }
+}
+
+/// Whether there is a suspended session: its snapshot, or one that has not got its name yet.
+fn has_session(bundle: &Path) -> bool {
+    let run = bundle.join("run");
+    ["snapshot.bin", "snapshot.bin.new"]
+        .iter()
+        .any(|n| run.join(n).exists())
+}
+
+/// Who holds the VM's run lock. The lock is what says a VM is up: the kernel lets go of it
+/// however its supervisor ends. The pidfile only says who that is.
+fn supervisor(bundle: &Path) -> Option<i32> {
+    let run = bundle.join("run");
+    // No lock file: never started.
+    let lock = File::open(run.join("lock")).ok()?;
+    // SAFETY: the descriptor is open for as long as `lock` lives. A lock taken here is let go of
+    // when it is closed, at the end of this function.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return None;
+    }
+    let pid = std::fs::read_to_string(run.join("supervisor.pid")).ok();
+    Some(pid.and_then(|p| p.trim().parse().ok()).unwrap_or(0))
+}
+
+/// Ask the supervisor `pid` about its VM, on the socket it answers other processes of this user.
+fn ask(pid: i32) -> Result<Told> {
+    anyhow::ensure!(pid > 0, "no pid to ask");
+    let socket = std::env::temp_dir().join(format!("limina-vm-{pid}.sock"));
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+    stream.set_write_timeout(Some(ANSWER_TIMEOUT))?;
+    stream.write_all(b"info\n")?;
+    let mut told = Told::default();
+    for line in BufReader::new(stream).lines() {
+        let line = line?;
+        if line == "ok" {
+            return Ok(told);
+        }
+        told.apply(&line);
+    }
+    anyhow::bail!("the answer ended early")
+}
+
+impl Told {
+    /// Fold in one line of the answer. One this build does not know is a newer limina's.
+    fn apply(&mut self, line: &str) {
+        let Some((key, value)) = line.split_once(' ') else {
+            return;
+        };
+        let value = value.trim();
+        match key {
+            "parked" => self.parked = value == "yes",
+            "stopping" => self.stopping = value == "yes",
+            "disk-full" => self.disk_full = value == "yes",
+            "ssh-port" => self.ssh_port = value.parse().ok(),
+            "address" => {
+                let address = value.parse::<std::net::Ipv4Addr>().ok();
+                self.address = address.map(|a| a.to_string());
+            }
+            "mem-held-mib" => {
+                if let Ok(held) = value.parse() {
+                    self.usage.get_or_insert_default().held_mib = held;
+                }
+            }
+            "cpu-permille" => {
+                self.usage.get_or_insert_default().cpu_permille = value.parse().unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A bundle named `folder` in `library`, with a definition limina would write.
+    pub(crate) fn bundle(library: &Path, folder: &str, uuid: &str) -> PathBuf {
+        let path = library.join(format!("{folder}.liminavm"));
+        std::fs::create_dir_all(path.join("run")).unwrap();
+        let toml = format!(
+            "config_version = 1\n[identity]\nuuid = \"{uuid}\"\n[hardware]\ncpus = 4\n\
+             memory = \"8G\"\nsnd = true\n"
+        );
+        std::fs::write(path.join("vm.toml"), toml).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_library_is_read_by_name_and_a_broken_definition_is_still_a_vm() {
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "zeta", "u-z");
+        let named = bundle(lib.path(), "one", "u-1");
+        let text = std::fs::read_to_string(named.join("vm.toml")).unwrap();
+        let text = text.replace("[identity]", "[identity]\nname = \"Alpha\"");
+        std::fs::write(named.join("vm.toml"), text).unwrap();
+        std::fs::create_dir(lib.path().join("middle.liminavm")).unwrap();
+        std::fs::create_dir(lib.path().join("not-a-vm")).unwrap();
+
+        let vms = list(lib.path()).unwrap();
+        let names: Vec<&str> = vms.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "middle", "zeta"]);
+        assert_eq!(vms[0].id.as_deref(), Some("u-1"));
+        assert_eq!(vms[0].memory.as_deref(), Some("8G"));
+        assert!(vms[1].id.is_none() && vms[1].problem.is_some());
+        assert!(list(&lib.path().join("nowhere")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_lock_says_a_vm_is_up_and_not_the_pidfile() {
+        let lib = tempfile::tempdir().unwrap();
+        let path = bundle(lib.path(), "vm", "u");
+        std::fs::write(path.join("run/supervisor.pid"), "999999\n").unwrap();
+        assert_eq!(read(&path).state, State::Stopped);
+        let lock = File::create(path.join("run/lock")).unwrap();
+        assert_eq!(read(&path).state, State::Stopped, "a lock nobody holds");
+        std::fs::write(path.join("run/snapshot.bin"), "").unwrap();
+        assert_eq!(read(&path).state, State::Suspended);
+        lock.lock().unwrap();
+        let vm = read(&path);
+        assert_eq!((vm.state, vm.pid), (State::Running, Some(999999)));
+    }
+
+    #[test]
+    fn a_supervisors_answer_is_folded_in_and_unknown_lines_are_passed_over() {
+        let mut told = Told::default();
+        for line in [
+            "ssh-port 2223",
+            "parked no",
+            "stopping yes",
+            "address 192.168.64.7",
+            "mem-held-mib 512",
+            "cpu-permille 40",
+            "something-new 1",
+            "oneword",
+        ] {
+            told.apply(line);
+        }
+        assert_eq!(told.ssh_port, Some(2223));
+        assert_eq!(told.address.as_deref(), Some("192.168.64.7"));
+        assert_eq!(
+            told.usage,
+            Some(Usage {
+                held_mib: 512,
+                cpu_permille: 40
+            })
+        );
+        assert_eq!(state(Some(&told), false), State::Stopping);
+        let mut idle = Told::default();
+        idle.apply("mem-held-mib none");
+        idle.apply("address none");
+        assert_eq!(idle, Told::default());
+    }
+}
