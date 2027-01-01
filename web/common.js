@@ -59,6 +59,7 @@ const ICONS = {
   display: "M2 3h12v8H2z M6 13.5h4 M8 11v2.5",
   down: "M4 6.5 8 10.5l4-4",
   general: "M2.5 3.5h11v9h-11z M5 6.5h6 M5 9.5h4",
+  mem: "M1.5 5h13v6h-13z M4.5 7v2 M7 7v2 M9.5 7v2 M12 7v2",
   menu: "M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11",
   more: "M3.5 8v.1 M8 8v.1 M12.5 8v.1",
   network: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c-4 4-4 8 0 12 M8 2c4 4 4 8 0 12",

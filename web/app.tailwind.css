@@ -157,10 +157,8 @@
   .meter > i { @apply block h-full rounded-full bg-primary; }
   .meter > .nearly { @apply bg-warning-mark; }
 
-  /* A setting: its name, its control, and under that what it is for. */
-  .setting { @apply grid items-start gap-x-4 gap-y-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]; }
-  .setting > .label { @apply flex min-h-8 items-center; }
-  .setting .control { @apply flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1; }
+  /* A setting's control, and what is said beside it. */
+  .control { @apply flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1; }
 
   /* What a VM is doing: a mark and a word. The colour is never the only thing that tells. */
   .state { @apply inline-flex items-center gap-2 whitespace-nowrap; }

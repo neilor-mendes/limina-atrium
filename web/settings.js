@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
-// A VM's settings, as limina's own Settings window has them: nothing is written until Save.
+// A VM's hardware and options, by the rules of limina's own Settings window: nothing is written until
+// Save. Both tabs are this one page, so that what was changed in one is there in the other.
 "use strict";
+
+// It is a tab of the main page, and says nothing of which VM it is for.
+if (!framed) location.replace(here().page("hardware"));
 
 const REFRESH_MS = 2000;
 const GB = 2 ** 30;
@@ -27,62 +31,99 @@ const memoryBytes = (text) => {
   return number ? number * (unit.toLowerCase() === "g" ? GB : 2 ** 20) : null;
 };
 
-// Every setting, by section. `outside` is one a suspended VM lets change, `off` says why another
-// cannot be used, and `warn` what to think of before saving what is typed.
-const SECTIONS = [
+// Every device and option, with the settings its dialog has; `say` is what its row tells, in parts.
+// `outside` is a setting a suspended VM lets change, `off` says why another cannot be used, and `warn`
+// what to think of before saving what is typed.
+const DEVICES = [
   {
-    id: "general", title: "General", icon: "general", about: "What this VM is called.",
-    rows: [
-      { key: "name", label: "Name", kind: "text", outside: true, help: "Shown here, in Limina's control center and in the VM's window.", setup: (at) => ((at.maxLength = 100), (at.placeholder = shown.folder)) },
-      { key: "colour", label: "Colour", kind: "choice", outside: true, options: () => [...choices(["", "Automatic"]), ...COLOURS.map((c) => ({ value: c, title: capital(c) }))], help: "Its colour in Limina's control center. Automatic gives it one no other machine has." },
-      { label: "Location", kind: "fixed", text: () => shown.location },
-    ],
-  },
-  {
-    id: "processors", title: "Processors & Memory", icon: "cpu", about: "How much of the Mac the VM may use, and how readily it gives it back.",
+    tab: "hardware", id: "processors", title: "Processors", icon: "cpu", say: (v) => [many(v.cpus, "virtual CPU"), `reclaim ${titleOf("cpu_reclaim", v).toLowerCase()}`],
     rows: [
       { key: "cpus", label: "Virtual CPUs", kind: "number", min: 1, max: 255, note: () => `of ${shown.mac.cpus} on the Mac`, help: "How many CPUs the guest sees.", warn: (v) => v > shown.mac.cpus && `More than the Mac's ${shown.mac.cpus}. It works, and is only slower.` },
       { key: "cpu_reclaim", label: "CPU reclaim", kind: "choice", outside: true, help: "Hands idle virtual CPUs back to the Mac.", options: () => choices(["disabled", "Off", "all virtual CPUs are always available."], ["light", "Light", "keeps at least half of them online."], ["moderate", "Moderate", "goes down to two."], ["aggressive", "Aggressive", "goes down to a single one."]) },
+    ],
+  },
+  {
+    tab: "hardware", id: "memory", title: "Memory", icon: "mem", say: (v) => [`Up to ${sizeOf(v.memory)}`, `reclaim ${titleOf("reclaim", v).toLowerCase()}`],
+    rows: [
       { key: "memory", label: "Memory", kind: "short", note: () => (shown.mac.memory ? `of ${gb(shown.mac.memory)} on the Mac` : ""), help: "The most RAM the guest can have, such as 8G or 512M. It starts smaller and grows as Linux needs it.", warn: (v) => memoryBytes(v) !== null && memoryBytes(v) < 256 * 2 ** 20 ? `That is ${gb(memoryBytes(v))}, too little to start. For gigabytes add a G, as in 4G.` : shown.mac.memory && memoryBytes(v) >= shown.mac.memory && "As much as the whole Mac has, or more. The Mac and the VM both slow down when the guest fills it." },
       { key: "reclaim", label: "Reclaim", kind: "choice", outside: true, help: "How readily idle guest memory goes back to the Mac.", options: () => choices(["disabled", "Disabled", "only memory the guest frees goes back."], ["light", "Light", "takes memory back only when the Mac runs short."], ["moderate", "Moderate", "leaves the guest a disk cache of an eighth of its memory, and less as the Mac runs short."], ["aggressive", "Aggressive", "takes back everything the guest is not using whenever it is idle."]) },
-      { key: "ipa_granule", label: "Memory pages", kind: "choice", help: "Must suit the page size of the guest's kernel.", options: () => choices(["4k", "4 KB", "suits any guest."], ["16k", "16 KB", "only for a guest kernel with 16 KB pages. It runs a few percent faster."]) },
     ],
   },
   {
-    id: "display", title: "Display", icon: "display", about: "Where the guest's screen is shown, and how it follows the window.",
-    rows: [
-      { key: "window", label: "Window", kind: "check", text: "Open a window on the Mac", help: "When the VM starts. Without one it runs in the background." },
-      { key: "screen", label: "Screen", kind: "check", text: "Give it a screen all the same", show: () => !form.window, help: "To see and use from here. Without one the VM is reached by its console or SSH. Needs a Limina that knows this setting." },
-      { key: "serial_console", label: "Serial console", kind: "choice", help: "Where Linux prints, and offers a login. The serial line is what Console shows here.", options: () => choices(["off", "Display only"], ["both", "Display and serial"], ["only", "Serial only"]) },
-      { key: "display_mode", label: "Resolution", kind: "choice", help: "How the guest's resolution follows the window.", options: () => choices(["host", "Match Host", "the resolution of the screen the window is on; full screen fits exactly."], ["dynamic", "Dynamic", "follows the window as it is resized."], ["fixed", "Fixed Size", "one resolution, set at boot, that never changes."]) },
-      { key: "fixed_size", label: "Fixed size", kind: "choice", off: () => form.display_mode !== "fixed" && "Used with Fixed Size.", help: "The guest's resolution.", options: () => [...new Set([...(shown.resolution.includes("x") ? [shown.resolution] : []), ...shown.mac.resolutions])].map((r) => ({ value: r, title: r.replace("x", " × ") })) },
-      { key: "notch", label: "Notch", kind: "choice", help: "Full screen on a MacBook's built-in display.", options: () => choices(["avoid", "Avoid", "keeps the guest below the camera housing."], ["extend", "Use Full Screen", "gives the guest the whole panel; the housing covers part of its top edge."]) },
-      { key: "edge_hold", label: "Edge hold", kind: "choice", help: "How firmly the pointer stays in a full-screen guest. Limina needs the Accessibility permission for it.", options: () => choices(["off", "Off", "the pointer is free, as in a window."], ["light", "Light", "hold for 0.15 s at the top edge."], ["standard", "Standard", "hold for 0.30 s at the top edge."], ["firm", "Firm", "hold for 0.60 s at the top edge."]) },
-      { key: "metal_transport", label: "GPU", kind: "check", text: "Metal transport", off: () => !shown.metal_possible && "Not available: this VM's GPU is software 2D only.", help: "Experimental: Limina's own GPU transport to Metal. Only a guest with Limina's GPU drivers uses it." },
-    ],
-  },
-  {
-    id: "network", title: "Network", icon: "network", about: "How the guest reaches the network, and how you reach it.",
+    tab: "hardware", id: "network", title: "Network", icon: "network", say: (v) => [titleOf("network", v), v.network === "nat" ? (v.ssh_port ? `SSH on port ${v.ssh_port}` : "SSH port automatic") : ""],
     rows: [
       { key: "network", label: "Network", kind: "choice", help: "How the guest reaches the network.", options: networkChoices },
       { key: "ssh_port", label: "SSH port", kind: "number", min: 0, max: 65535, outside: true, off: () => form.network !== "nat" && "Used with NAT.", note: () => "0 = automatic", help: "The port on the Mac forwarded to the guest's SSH, with NAT." },
     ],
   },
-  { id: "disks", title: "Disks", icon: "disk", about: "The VM's disks and CD-ROM drives, in the order it tries them at start.", rows: [] },
   {
-    id: "security", title: "Security", icon: "shield", about: "The VM's virtual TPM.",
-    rows: [{ key: "tpm", label: "TPM 2.0", kind: "check", text: "Enabled", help: "A virtual TPM the guest can seal secrets to, like disk-encryption keys.", extra: resetButton }],
+    tab: "hardware", id: "display", title: "Display", icon: "display", say: (v) => [v.window ? "Window on the Mac" : v.screen ? "Screen without a window" : "No screen", v.display_mode === "fixed" ? v.fixed_size.replace("x", " × ") : titleOf("display_mode", v), v.metal_transport ? "Metal transport" : ""],
+    rows: [
+      { key: "window", label: "Window", kind: "check", text: "Open a window on the Mac", help: "When the VM starts. Without one it runs in the background." },
+      { key: "screen", label: "Screen", kind: "check", text: "Give it a screen all the same", show: () => !form.window, help: "To see and use from here. Without one the VM is reached by its console or SSH. Needs a Limina that knows this setting." },
+      { key: "display_mode", label: "Resolution", kind: "choice", help: "How the guest's resolution follows the window.", options: () => choices(["host", "Match Host", "the resolution of the screen the window is on; full screen fits exactly."], ["dynamic", "Dynamic", "follows the window as it is resized."], ["fixed", "Fixed Size", "one resolution, set at boot, that never changes."]) },
+      { key: "fixed_size", label: "Fixed size", kind: "choice", off: () => form.display_mode !== "fixed" && "Used with Fixed Size.", help: "The guest's resolution.", options: () => [...new Set([...(shown.resolution.includes("x") ? [shown.resolution] : []), ...shown.mac.resolutions])].map((r) => ({ value: r, title: r.replace("x", " × ") })) },
+      { key: "metal_transport", label: "GPU", kind: "check", text: "Metal transport", off: () => !shown.metal_possible && "Not available: this VM's GPU is software 2D only.", help: "Experimental: Limina's own GPU transport to Metal. Only a guest with Limina's GPU drivers uses it." },
+    ],
   },
   {
-    id: "advanced", title: "Advanced", icon: "sliders", about: "How the hardware is described to the guest.",
+    tab: "hardware", id: "serial", title: "Serial console", icon: "term", say: (v) => [titleOf("serial_console", v)],
+    rows: [
+      { key: "serial_console", label: "Serial console", kind: "choice", help: "Where Linux prints, and offers a login. The serial line is what Console shows here.", options: () => choices(["off", "Display only"], ["both", "Display and serial"], ["only", "Serial only"]) },
+    ],
+  },
+  {
+    tab: "hardware", id: "tpm", title: "TPM", icon: "shield", say: (v) => [v.tpm ? "On" : "Off"],
+    rows: [
+      { key: "tpm", label: "TPM 2.0", kind: "check", text: "Enabled", help: "A virtual TPM the guest can seal secrets to, like disk-encryption keys.", extra: resetButton },
+    ],
+  },
+  {
+    tab: "hardware", id: "machine", title: "Machine", icon: "sliders", say: (v) => [titleOf("machine", v), `${titleOf("ipa_granule", v)} memory pages`],
     rows: [
       { key: "machine", label: "Machine", kind: "choice", help: "How the hardware is described to the guest.", options: () => choices(["acpi", "ACPI", "what PCs and Arm servers use. A stock guest gets its power and sleep buttons, the TPM and the battery through it."], ["device-tree", "Device tree", "the older Arm description."]) },
+      { key: "ipa_granule", label: "Memory pages", kind: "choice", help: "Must suit the page size of the guest's kernel.", options: () => choices(["4k", "4 KB", "suits any guest."], ["16k", "16 KB", "only for a guest kernel with 16 KB pages. It runs a few percent faster."]) },
+    ],
+  },
+  {
+    tab: "options", id: "name", title: "Name", icon: "general", say: (v) => [v.name || shown.folder],
+    rows: [
+      { key: "name", label: "Name", kind: "text", outside: true, help: "Shown here, in Limina's control center and in the VM's window.", setup: (at) => ((at.maxLength = 100), (at.placeholder = shown.folder)) },
+    ],
+  },
+  {
+    tab: "options", id: "colour", title: "Colour", icon: "theme", say: (v) => [titleOf("colour", v)],
+    rows: [
+      { key: "colour", label: "Colour", kind: "choice", outside: true, options: () => [...choices(["", "Automatic"]), ...COLOURS.map((c) => ({ value: c, title: capital(c) }))], help: "Its colour in Limina's control center. Automatic gives it one no other machine has." },
+    ],
+  },
+  {
+    tab: "options", id: "nested", title: "Nested VMs", icon: "all", say: (v) => [v.nested_virt ? "On" : shown.mac.nested ? "Off" : "Off (needs an M3 or later)"],
+    rows: [
       { key: "nested_virt", label: "Nested VMs", kind: "check", text: "Allow VMs inside this VM", off: () => !shown.mac.nested && "Not available: needs a Mac with an M3 or later.", help: "Lets the guest run virtual machines of its own. Everything in it runs slower, even when none does." },
+    ],
+  },
+  {
+    tab: "options", id: "notch", title: "Notch", icon: "display", say: (v) => [titleOf("notch", v)],
+    rows: [
+      { key: "notch", label: "Notch", kind: "choice", help: "Full screen on a MacBook's built-in display.", options: () => choices(["avoid", "Avoid", "keeps the guest below the camera housing."], ["extend", "Use Full Screen", "gives the guest the whole panel; the housing covers part of its top edge."]) },
+    ],
+  },
+  {
+    tab: "options", id: "edge", title: "Edge hold", icon: "right", say: (v) => [titleOf("edge_hold", v)],
+    rows: [
+      { key: "edge_hold", label: "Edge hold", kind: "choice", help: "How firmly the pointer stays in a full-screen guest. Limina needs the Accessibility permission for it.", options: () => choices(["off", "Off", "the pointer is free, as in a window."], ["light", "Light", "hold for 0.15 s at the top edge."], ["standard", "Standard", "hold for 0.30 s at the top edge."], ["firm", "Firm", "hold for 0.60 s at the top edge."]) },
+    ],
+  },
+  {
+    tab: "options", id: "sound", title: "Sound", icon: "sliders", say: (v) => [!shown.snd ? "No sound device" : v.snd_short_steps ? "In step with video" : "As the guest sets it up"],
+    rows: [
       { key: "snd_short_steps", label: "Sound", kind: "check", text: "Keep in step with video", off: () => !shown.snd && "Not available: this VM has no sound device.", help: "Sets up shorter sound steps in the guest at each start. For one without Limina's tools." },
     ],
   },
 ];
-const ROWS = SECTIONS.flatMap((s) => s.rows).filter((r) => r.key);
+const ROWS = DEVICES.flatMap((d) => d.rows);
+const titleOf = (key, values) => ROWS.find((r) => r.key === key).options().find((o) => o.value === values[key])?.title || "";
 
 function networkChoices() {
   const nets = choices(["none", "None", "no network device."], ["nat", "NAT", "shares the Mac's connection. You reach the guest through the SSH port."]);
@@ -134,61 +175,19 @@ function take(answer) {
   form = { ...base };
   resetTpm = false;
   drives = answer.order.map((place) => ({ drive: { ...place }, info: answer[`${place.kind}s`][place.index] }));
-  $("name").textContent = answer.name || answer.folder;
-  document.title = `${$("name").textContent} settings – Atrium`;
-  build();
-  update();
+  draw();
 }
 
+// The dialog that is open: its settings' elements.
 const inputs = new Map();
 
-function build() {
-  inputs.clear();
-  $("sections").replaceChildren(...SECTIONS.map((section) => {
-    const link = element("a", "menu-item gap-2 aria-[current]:bg-selected aria-[current]:font-medium", section.title);
-    link.href = `#${section.id}`;
-    link.prepend(icon(section.icon));
-    return link;
-  }));
-  $("form").replaceChildren(...SECTIONS.map((section) => {
-    const at = element("section");
-    at.id = `section-${section.id}`;
-    const head = element("div", "mb-4 flex items-start justify-between gap-4");
-    const words = element("div");
-    words.append(element("h2", "text-heading", section.title), element("p", "text-muted", section.about));
-    head.append(words);
-    at.append(head);
-    if (section.id === "disks") {
-      const add = element("button", "btn", "Add…");
-      add.type = "button";
-      add.id = "add";
-      add.popoverTargetElement = $("add-menu");
-      head.append(add);
-      const list = element("ul", "card divide-y divide-line");
-      list.id = "drives";
-      at.append(list, element("p", "hint mt-3", "Save makes, grows, attaches and detaches them. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts."));
-      return at;
-    }
-    const rows = element("div", "card divide-y divide-line px-4");
-    rows.append(...section.rows.map(settingRow));
-    at.append(rows);
-    if (section.id === "general") at.append(deletion());
-    return at;
-  }));
-  visit();
-}
-
 function settingRow(row) {
-  const at = element("div", "setting");
-  const label = element(row.kind === "check" || row.kind === "fixed" ? "p" : "label", "label", row.label);
+  const at = element("div");
+  const label = element(row.kind === "check" ? "p" : "label", "label", row.label);
   const side = element("div", "min-w-0");
   const control = element("div", "control");
   side.append(control);
   at.append(label, side);
-  if (row.kind === "fixed") {
-    control.append(element("span", "text-help text-muted wrap-anywhere", row.text()));
-    return at;
-  }
   const id = `set-${row.key}`;
   const input = document.createElement(row.kind === "choice" ? "select" : "input");
   input.id = id;
@@ -200,7 +199,7 @@ function settingRow(row) {
     control.append(text);
   } else {
     label.htmlFor = id;
-    input.className = row.kind === "number" || row.kind === "short" ? "field max-w-28" : row.kind === "text" ? "field max-w-sm" : "field";
+    input.className = row.kind === "number" || row.kind === "short" ? "field max-w-28" : "field";
     if (row.kind === "choice") input.replaceChildren(...row.options().map((o) => new Option(o.title, o.value)));
     else Object.assign(input, { required: row.kind !== "text", autocomplete: "off" });
     if (row.kind === "number") Object.assign(input, { type: "number", min: row.min, max: row.max });
@@ -237,151 +236,225 @@ function resetButton() {
   return [at];
 }
 
-function deletion() {
-  const at = element("div", "card mt-6 flex flex-wrap items-center justify-between gap-4 p-4");
-  const words = element("div", "min-w-0 flex-1");
-  words.append(element("h3", "text-section", "Delete this VM"), element("p", "hint", "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there."));
-  const button = element("button", "btn btn-danger", "Move to Trash…");
-  button.type = "button";
-  button.id = "delete";
-  button.onclick = async () => {
-    const text = "It goes to the Trash on its Mac with the disks in its folder; images elsewhere stay where they are. The space is free again once the Trash is emptied there.";
-    if (!(await ask(`Delete ${$("name").textContent}?`, text, "Move to Trash", { danger: true }))) return;
-    try {
-      await call("POST", vm.path("delete"));
-      shown = null;
-      top.location.href = "/";
-    } catch (e) {
-      fail(e);
-    }
-  };
-  at.append(words, button);
-  return at;
+async function deleteVm() {
+  const text = "It goes to the Trash on its Mac with the disks in its folder; images elsewhere stay where they are. The space is free again once the Trash is emptied there.";
+  if (!(await ask(`Delete ${shown.name || shown.folder}?`, text, "Move to Trash", { danger: true }))) return;
+  try {
+    await call("POST", vm.path("delete"));
+    shown = null;
+    top.location.href = "/";
+  } catch (e) {
+    fail(e);
+  }
 }
 
-// Decide everything that follows from the form and the VM's state.
+// Decide everything in the open dialog that follows from what it holds and the VM's state.
 function update() {
   const open = shown.open;
   for (const [row, { input, at, swatch, help, tip, warning, lock }] of inputs) {
     at.hidden = row.show ? !row.show() : false;
     const off = row.off?.();
-    input.disabled = saving || off !== undefined && off !== false || open === "nothing" || (open === "outside" && !row.outside);
+    input.disabled = Boolean(off) || open === "nothing" || (open === "outside" && !row.outside);
     help.textContent = off || row.help || "";
     const option = row.kind === "choice" && !off && row.options().find((o) => o.value === form[row.key]);
     tip.textContent = option?.tip ? `${option.title}: ${option.tip}` : "";
     warning.textContent = (!off && form[row.key] !== null && row.warn?.(form[row.key])) || "";
     lock.textContent = open === "outside" && !row.outside ? "Locked while the VM is suspended." : "";
-    if (swatch) swatch.className = form.colour ? `size-4 rounded-full bg-vm-${form.colour}` : "";
+    if (swatch) swatch.className = form.colour ? `size-4 shrink-0 rounded-full bg-vm-${form.colour}` : "";
   }
-  const all = open === "all" && !saving;
-  $("reset-tpm").disabled = !all || resetTpm || !shown.tpm_state;
-  $("reset-tpm").textContent = resetTpm ? "Will Reset on Save" : "Reset TPM…";
-  $("reset-tpm").title = shown.tpm_state ? "" : "Nothing to reset yet: the TPM is made the first time the VM starts with it on.";
-  $("delete").disabled = !all;
-  $("add").hidden = open !== "all";
-  $("add").disabled = saving;
-  drawDrives(all);
+  const reset = document.getElementById("reset-tpm");
+  if (reset) {
+    reset.disabled = open !== "all" || resetTpm || !shown.tpm_state;
+    reset.textContent = resetTpm ? "Will Reset on Save" : "Reset TPM…";
+    reset.title = shown.tpm_state ? "" : "Nothing to reset yet: the TPM is made the first time the VM starts with it on.";
+  }
+}
+
+// A dialog about one device. What is changed in it is dropped again by Cancel.
+async function editDevice(device) {
+  const before = { form: { ...form }, resetTpm, drives: [...drives] };
+  inputs.clear();
+  $("device-title").textContent = device.title;
+  const list = device.rows.map(settingRow);
+  if (device === ORDER) list.push(element("ul", "divide-y divide-line rounded-control ring-1 ring-line"), element("p", "hint", "The VM starts from the first of these that has something to start."));
+  $("device-rows").replaceChildren(...list);
+  if (device === ORDER) drawOrder();
+  update();
+  const dialog = $("device");
+  dialog.returnValue = "";
+  dialog.showModal();
+  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+  inputs.clear();
+  $("device-rows").replaceChildren();
+  if (dialog.returnValue !== "yes") ({ form, resetTpm, drives } = before);
+  draw();
+}
+$("device-cancel").onclick = () => $("device").close();
+
+// The drives in the order the VM tries them, in the dialog.
+const ORDER = { tab: "options", id: "order", title: "Start order", icon: "up", rows: [] };
+function drawOrder(focus) {
+  const live = drives.filter((d) => !d.gone);
+  const move = (i, by) => () => {
+    const [from, to] = [drives.indexOf(live[i]), drives.indexOf(live[i + by])];
+    [drives[from], drives[to]] = [drives[to], drives[from]];
+    drawOrder([i + by, by]);
+  };
+  const button = (i, by, glyph, label, last) => {
+    const at = h("button", { type: "button", class: "btn btn-plain btn-icon", "aria-label": label, disabled: last }, icon(glyph));
+    at.onclick = move(i, by);
+    return at;
+  };
+  const list = $("device-rows").querySelector("ul");
+  list.replaceChildren(...live.map((d, i) => h("li", { class: "flex h-12 items-center gap-3 px-3" }, h("span", { class: "text-muted" }, `${i + 1}.`), h("span", { class: "min-w-0 flex-1 truncate" }, h("b", { class: "font-medium" }, nameOf(d)), ` ${describe(d).file}`), button(i, -1, "up", `${nameOf(d)} earlier`, i === 0), button(i, 1, "down", `${nameOf(d)} later`, i === live.length - 1))));
+  // The row that was moved keeps the focus.
+  if (focus) (list.children[focus[0]].querySelector(`button:${focus[1] < 0 ? "first" : "last"}-of-type:not(:disabled)`) || list.children[focus[0]].querySelector("button:not(:disabled)"))?.focus();
+}
+
+// ---- The tables
+
+let tab = "hardware";
+let chosen = "";
+
+// What is different from before, when it is saved.
+function pendingOf(device) {
+  const was = device.say(base);
+  const now = device.say(form);
+  if (device.rows.every(({ key }) => form[key] === base[key]) && !(device.id === "tpm" && resetTpm)) return "";
+  const parts = now.filter((part, i) => part && part !== was[i]);
+  if (device.id === "tpm" && resetTpm) parts.push("Reset");
+  return `${(parts.length ? parts : now.filter(Boolean)).join(" · ")} when you save`;
+}
+
+const orderOf = (list) => list.map(nameOf).join(", ");
+// The start order, where it is not only that drives came at the end, or went.
+function orderPending() {
+  const live = drives.filter((d) => !d.gone);
+  const index = (d) => shown.order.findIndex((p) => p.kind === d.drive.kind && p.index === d.drive.index);
+  const places = live.map((d) => (index(d) < 0 ? Infinity : index(d)));
+  return places.some((place, i) => i && place < places[i - 1]) ? `${orderOf(live)} when you save` : "";
+}
+
+// The rows of a tab: what each is, tells, will be, and the buttons for it.
+function rowsOf(which) {
+  const editing = (device) => [{ title: "Edit…", does: () => editDevice(device), locked: shown.open === "nothing" }];
+  const out = DEVICES.filter((d) => d.tab === which).map((device) => ({ id: device.id, icon: device.icon, name: device.title, parts: device.say(base).filter(Boolean), swatch: device.id === "colour" && base.colour, note: pendingOf(device), acts: editing(device) }));
+  if (which === "options") {
+    const was = shown.order.map((place) => ({ drive: place }));
+    out.splice(2, 0, { id: "order", icon: "up", name: "Start order", parts: [orderOf(was) || "No drives"], note: orderPending(), acts: [{ title: "Edit…", does: () => editDevice(ORDER), locked: shown.open !== "all" || drives.length < 2 }] });
+    return [...out, { id: "location", icon: "disk", name: "Location on the Mac", parts: [shown.location], note: "", acts: [] }];
+  }
+  const rank = (d) => ({ disk: d.drive.index, "new-disk": 1000, "attach-disk": 1000, cdrom: 2000 + d.drive.index, "attach-cdrom": 3000 })[d.drive.kind];
+  const first = drives.find((d) => !d.gone);
+  const listed = [...drives].sort((a, b) => rank(a) - rank(b)).map((d) => {
+    const say = describe(d);
+    const starts = drives.length > 1 && d === first && !say.note;
+    return { ...say, id: idOf(d), name: nameOf(d), parts: [...say.parts, starts && "starts first"].filter(Boolean), acts: say.acts.map((act) => ({ ...act, locked: shown.open !== "all" })) };
+  });
+  out.splice(2, 0, ...listed);
+  return out;
+}
+
+function draw() {
+  if (!shown) return;
+  const open = shown.open;
+  const rows = rowsOf(tab);
+  const now = rows.find((r) => r.id === chosen);
+  const acts = now?.acts.length ? now.acts : [{ title: "Edit…", locked: true }];
+  const tools = acts.map((act, i) => h("button", { type: "button", class: "btn", "data-act": i, disabled: saving || act.locked }, act.title));
+  if (tab === "hardware") tools.unshift(h("button", { type: "button", class: "btn", id: "add", popovertarget: "add-menu", disabled: saving || open !== "all" }, icon("plus"), "Add"));
+  const body = rows.map((r) => row(r.id, [
+    h("button", { type: "button", class: "flex cursor-pointer items-center gap-2 font-medium", "data-pick": r.id, "aria-pressed": String(r.id === chosen) }, icon(r.icon, "text-muted"), r.name),
+    h("span", { class: "wrap-anywhere whitespace-normal", title: r.path }, r.swatch && h("span", { class: `mr-2 inline-block size-3 rounded-full bg-vm-${r.swatch}` }), r.parts.join(" · "), r.note && h("span", { class: `ml-3 font-medium ${r.tone || "text-warning"}` }, r.note)),
+  ], { "data-row": r.id, "aria-selected": String(r.id === chosen) }));
+  const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts."), trash));
 
   const dirty = isDirty();
-  const name = $("name").textContent;
+  const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
   $("note").hidden = open === "all";
   $("note").textContent = open === "outside"
     ? "This VM is suspended, and goes on with what it was saved with. Resume it and shut it down to change the settings that are locked."
-    : `${name} is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings."}`;
-  const growing = drives.some((d) => !d.gone && d.drive.size && d.drive.kind === "disk");
-  const first = resetTpm && growing ? "The TPM is reset and the disks grown when you save. " : resetTpm ? "The TPM is reset when you save. " : growing ? "The disks are grown when you save. " : "";
-  $("status").textContent = `${first}Changes apply the next time the VM starts.`;
-  $("unsaved").textContent = dirty ? "Not saved yet." : "";
+    : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings."}`;
+  $("status").textContent = dirty ? "They apply the next time the VM starts." : "Changes apply the next time the VM starts.";
+  $("unsaved").textContent = dirty ? `${many(count, "change")} not saved.` : "";
   $("save").disabled = !dirty || saving || open === "nothing";
   $("save").textContent = saving ? "Saving…" : "Save";
   $("revert").disabled = !dirty || saving;
 }
 
+$("devices").addEventListener("click", async (event) => {
+  const at = event.target.closest("button, tr[data-row]");
+  if (!at) return;
+  if (at.id === "delete") return deleteVm();
+  if (at.dataset.act !== undefined) {
+    await rowsOf(tab).find((r) => r.id === chosen)?.acts[at.dataset.act].does();
+    return draw();
+  }
+  const id = at.dataset.pick || at.dataset.row;
+  if (!id) return;
+  chosen = id;
+  draw();
+});
+$("devices").addEventListener("dblclick", (event) => event.target.closest("tr[data-row]") && $("devices").querySelector("[data-act]:not(:disabled)")?.click());
+
 // ---- Disks
 
-const fileOf = (path) => path.split("/").pop();
 const stemOf = (path) => fileOf(path).replace(/\.[^.]+$/, "");
 const folderOf = (path) => path.split("/").at(-2) || "the Mac";
-const whereIs = (path) => (!path.startsWith("/") || path.startsWith(`${shown.location}/`) ? "In this machine" : `Linked from ${folderOf(path)}`);
+const whereIs = (path) => (!path.startsWith("/") || path.startsWith(`${shown.location}/`) ? "" : `linked from ${folderOf(path)}`);
 
-// What a drive's row says: its picture, name, a note in a tone, a line under it, and its buttons.
-function describe(d, i) {
+// The drives asked for and not made yet have no number.
+const nameOf = ({ drive: { kind, index } }) => (kind === "disk" ? `Disk ${index + 1}` : kind === "cdrom" ? (shown.cdroms.length > 1 ? `CD-ROM ${index + 1}` : "CD-ROM") : kind === "attach-cdrom" ? "CD-ROM" : "New disk");
+const ids = new WeakMap();
+let lastId = 0;
+function idOf(d) {
+  if (d.drive.index !== undefined) return `${d.drive.kind} ${d.drive.index}`;
+  if (!ids.has(d)) ids.set(d, `new ${++lastId}`);
+  return ids.get(d);
+}
+
+// What a drive's row says: its picture, file, parts, a note in a tone, and its buttons.
+function describe(d) {
   const { kind, size, path } = d.drive;
-  const act = (title, does, label) => ({ title, does, label });
-  const remove = () => drives.splice(i, 1);
-  if (kind === "new-disk") return { icon: "disk", name: "New disk", note: "Made when you save", tone: "text-warning", detail: `${size.replace("G", " GB")} · In this machine`, acts: [act("Remove", remove)] };
-  if (kind === "attach-disk") return { icon: "disk", name: stemOf(path), path, note: "Attached when you save", tone: "text-warning", detail: whereIs(path), acts: [act("Remove", remove)] };
-  const change = act("Change…", () => enterPath("cd", `Change ${fileOf(path || d.info.path)}`, "Change", (to) => (drives[i] = { drive: { kind: "attach-cdrom", path: to } })));
-  if (kind === "attach-cdrom") return { icon: "cd", name: fileOf(path), path, note: "Attached when you save", tone: "text-warning", detail: `CD · ${folderOf(path)}`, acts: [change, act("Eject", remove)] };
-  if (kind === "cdrom") {
-    const cd = { icon: "cd", name: fileOf(d.info.path), path: d.info.path, detail: `CD · ${folderOf(d.info.path)}`, acts: [change, act("Eject", remove)] };
-    return d.info.problem ? { ...cd, icon: "alert", note: `The VM does not start with it: ${d.info.problem}`, tone: "text-danger" } : cd;
-  }
+  const act = (title, does) => ({ title, does });
+  const remove = () => drives.splice(drives.indexOf(d), 1);
+  const made = (glyph, file, parts, note, acts) => ({ icon: glyph, file, path, parts, note, acts });
+  if (kind === "new-disk") return made("disk", "", [size.replace("G", " GB"), "in this machine"], "Made when you save", [act("Remove", remove)]);
+  if (kind === "attach-disk") return made("disk", fileOf(path), [fileOf(path), whereIs(path)], "Attached when you save", [act("Remove", remove)]);
+  const change = act("Change…", () => enterPath("cd", `Change ${fileOf(path || d.info.path)}`, "Change", (to) => {
+    const other = { drive: { kind: "attach-cdrom", path: to } };
+    drives[drives.indexOf(d)] = other;
+    chosen = idOf(other);
+  }));
+  if (kind === "attach-cdrom") return made("cd", fileOf(path), [fileOf(path), folderOf(path)], "Attached when you save", [change, act("Eject", remove)]);
   const { info } = d;
-  const parts = [];
+  const file = fileOf(info.path);
+  if (kind === "cdrom") {
+    const cd = { icon: "cd", file, path: info.path, parts: [file, folderOf(info.path)], acts: [change] };
+    if (d.gone) return { ...cd, note: "Ejected when you save", acts: [act("Keep", () => delete d.gone)] };
+    cd.acts.push(act("Eject", () => (d.gone = true)));
+    return info.problem ? { ...cd, icon: "alert", note: `The VM does not start with it: ${info.problem}`, tone: "text-danger", pending: false } : cd;
+  }
+  const parts = [file];
   if (info.size !== null) parts.push(info.allocated === null ? gb(info.size) : `${gb(info.allocated)} of ${gb(info.size)}`);
-  parts.push(whereIs(info.path));
-  if (info.read_only) parts.push("Read-only");
-  else if (info.fixed && info.size !== null) parts.push(`Cannot be grown: ${info.fixed}`);
-  const disk = { icon: "disk", name: stemOf(info.path), path: info.path, detail: parts.join(" · "), acts: [] };
-  if (d.gone) return { ...disk, note: "Detached when you save", tone: "text-warning", acts: [act("Keep", () => delete d.gone)] };
-  if (info.size === null) Object.assign(disk, { icon: "alert", note: "File not found", tone: "text-danger" });
+  const where = whereIs(info.path);
+  if (where) parts.push(where);
+  if (info.read_only) parts.push("read-only");
+  else if (info.fixed && info.size !== null) parts.push(`cannot be grown: ${info.fixed}`);
+  const disk = { icon: "disk", file, path: info.path, parts, acts: [] };
+  if (d.gone) return { ...disk, note: "Detached when you save", acts: [act("Keep", () => delete d.gone)] };
+  if (info.size === null) Object.assign(disk, { icon: "alert", note: "File not found", tone: "text-danger", pending: false });
   if (info.fixed === null) {
+    disk.acts.push(act("Grow…", () => growDisk(d)));
     if (size) {
-      Object.assign(disk, { note: `Grows to ${size.replace("G", " GB")} when you save`, tone: "text-warning" });
+      disk.note = `Grows to ${size.replace("G", " GB")} when you save`;
       disk.acts.push(act("Don't Grow", () => delete d.drive.size));
-    } else disk.acts.push(act("Grow…", () => growDisk(d)));
+    }
   }
   // limina starts from the first disk, and keeps it.
   if (d.drive.index > 0) disk.acts.push(act("Detach", () => { d.gone = true; delete d.drive.size; }));
   return disk;
-}
-
-function drawDrives(all) {
-  const live = drives.filter((d) => !d.gone);
-  const focused = document.activeElement?.dataset?.act;
-  $("drives").replaceChildren(...drives.map((d, i) => {
-    const say = describe(d, i);
-    if (!say.note && live.length > 1 && d === live[0]) Object.assign(say, { note: "Starts first", tone: "text-success" });
-    const at = element("li", "flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2");
-    const words = element("div", "min-w-48 flex-1");
-    const name = element("p", "flex flex-wrap items-baseline gap-x-2");
-    name.append(element("span", "font-medium wrap-anywhere", say.name));
-    if (say.note) name.append(element("span", `text-help ${say.tone}`, say.note));
-    words.append(name, element("p", "hint tabular-nums wrap-anywhere", say.detail));
-    if (say.path) words.title = say.path;
-    const buttons = element("div", "flex gap-2");
-    const button = (title, label, does, glyph) => {
-      const b = element("button", glyph ? "btn btn-plain btn-icon" : "btn", glyph ? "" : title);
-      if (glyph) b.append(icon(glyph));
-      b.type = "button";
-      b.setAttribute("aria-label", label);
-      b.dataset.act = `${i} ${title}`;
-      b.disabled = !all;
-      b.onclick = async () => {
-        await does();
-        update();
-      };
-      buttons.append(b);
-      return b;
-    };
-    if (all) {
-      const swap = (to) => () => {
-        drives.splice(to, 0, ...drives.splice(i, 1));
-        // The row that was moved keeps the focus.
-        requestAnimationFrame(() => $("drives").children[to]?.querySelector("button:not(:disabled)")?.focus());
-      };
-      if (drives.length > 1) {
-        button("Up", `Start from ${say.name} earlier`, swap(i - 1), "up").disabled = i === 0;
-        button("Down", `Start from ${say.name} later`, swap(i + 1), "down").disabled = i === drives.length - 1;
-      }
-      for (const act of say.acts) button(act.title, `${act.title} ${say.name}`, act.does);
-    }
-    at.append(icon(say.icon), words, buttons);
-    return at;
-  }));
-  if (!drives.length) $("drives").append(element("li", "p-4 text-muted", "This VM has no disk or CD-ROM drive."));
-  if (focused) document.querySelector(`[data-act="${CSS.escape(focused)}"]`)?.focus();
 }
 
 // Ask for one value in a dialog. Answers it, or null. `check` says what is wrong with it, and
@@ -436,36 +509,35 @@ async function enterPath(what, title, go, done) {
 $("add-menu").addEventListener("beforetoggle", (event) => {
   if (event.newState !== "open") return;
   const at = $("add").getBoundingClientRect();
-  Object.assign($("add-menu").style, { left: "auto", right: `${document.documentElement.clientWidth - at.right}px`, top: `${at.bottom + 4}px`, bottom: "auto" });
+  Object.assign($("add-menu").style, { left: `${at.left}px`, right: "auto", top: `${at.bottom + 4}px`, bottom: "auto" });
 });
 for (const item of $("add-menu").children) item.addEventListener("click", () => $("add-menu").hidePopover());
 $("scroll").addEventListener("scroll", () => $("add-menu").hidePopover(), { passive: true });
 
+function add(drive) {
+  drives.push({ drive });
+  chosen = idOf(drives.at(-1));
+  draw();
+}
 $("add-new").onclick = async () => {
   const size = await enter({ title: "New disk", label: "Size", unit: "GB", go: "Add", value: "32", hint: "Empty space for the machine. It takes room on the Mac only as the guest fills it.", check: (text) => wholeGb(text, 1), warn: roomFor });
-  if (size) drives.push({ drive: { kind: "new-disk", size: `${Number(size)}G` } });
-  update();
+  if (size) add({ kind: "new-disk", size: `${Number(size)}G` });
 };
-$("add-image").onclick = async () => {
-  await enterPath("disk", "Add a disk image", "Add", (path) => drives.push({ drive: { kind: "attach-disk", path } }));
-  update();
-};
-$("add-cd").onclick = async () => {
-  await enterPath("cd", "Add a CD or installer", "Add", (path) => drives.push({ drive: { kind: "attach-cdrom", path } }));
-  update();
-};
+$("add-image").onclick = () => enterPath("disk", "Add a disk image", "Add", (path) => add({ kind: "attach-disk", path }));
+$("add-cd").onclick = () => enterPath("cd", "Add a CD or installer", "Add", (path) => add({ kind: "attach-cdrom", path }));
 
 // ---- Going about the page, and saving
 
+// The address says the tab, and a device of it to open, as `#hardware/serial`.
 function visit() {
-  const asked = location.hash.slice(1);
-  const now = SECTIONS.some((s) => s.id === asked) ? asked : "general";
-  SECTIONS.forEach((s, i) => {
-    $(`section-${s.id}`).hidden = s.id !== now;
-    $("sections").children[i].toggleAttribute("aria-current", s.id === now);
-    if (s.id === now) $("sections").children[i].setAttribute("aria-current", "page");
-  });
+  const [which, id] = location.hash.slice(1).split("/");
+  if ((which === "options") !== (tab === "options")) chosen = "";
+  tab = which === "options" ? "options" : "hardware";
+  const device = id && DEVICES.find((d) => d.id === id && d.tab === tab);
+  if (device) chosen = id;
   $("scroll").scrollTop = 0;
+  draw();
+  if (device && shown.open !== "nothing" && !document.querySelector("dialog[open]")) editDevice(device);
 }
 addEventListener("hashchange", () => shown && visit());
 
@@ -474,7 +546,6 @@ function fail(e) {
   if (e instanceof SignedOut) {
     const link = element("a", "", "Sign in");
     link.href = "/";
-    link.target = "_top";
     link.target = "_blank";
     at.replaceChildren("You are signed out. ", link, " in another tab: what you changed here is kept.");
   } else at.textContent = why(e);
@@ -484,16 +555,9 @@ function fail(e) {
 // Save what was changed. Answers whether it was, or there was nothing to.
 async function save() {
   if (!isDirty()) return true;
-  for (const [row, { input }] of inputs) {
-    if (input.disabled || input.closest("[hidden].setting") || input.checkValidity()) continue;
-    location.hash = SECTIONS.find((s) => s.rows.includes(row)).id;
-    visit();
-    input.reportValidity();
-    return false;
-  }
   $("error").textContent = "";
   saving = true;
-  update();
+  draw();
   let error = null;
   try {
     const answer = await call("POST", vm.path("settings"), { revision: shown.revision, change: changes() });
@@ -514,21 +578,20 @@ async function save() {
         if (d.drive.size && parseInt(d.drive.size, 10) * GB <= d.info.size) delete d.drive.size;
       }
     }
-    update();
+    draw();
     fail(e);
   }
   return error === null;
 }
 
-$("form").onsubmit = (event) => {
-  event.preventDefault();
-  if (!$("save").disabled) save();
-};
+$("save").onclick = save;
 
 async function load() {
   try {
+    const first = !shown;
     take(await call("GET", vm.path("settings")));
     $("error").textContent = "";
+    if (first) visit();
   } catch (e) {
     fail(e);
   }
@@ -538,15 +601,11 @@ $("revert").onclick = load;
 // Whether the page may be left: what is not saved is asked about first. The main page asks this too.
 async function mayLeave() {
   if (!isDirty()) return true;
-  const answer = await ask(`Save the changes to ${$("name").textContent}?`, "If you don't save, your changes are lost.", "Save", { other: "Don't Save" });
+  const answer = await ask(`Save the changes to ${shown.name || shown.folder}?`, "If you don't save, your changes are lost.", "Save", { other: "Don't Save" });
   if (answer !== "other" && !(answer === "yes" && (await save()))) return false;
   shown = null;
   return true;
 }
-$("back").onclick = async (event) => {
-  event.preventDefault();
-  if (await mayLeave()) location.href = "/";
-};
 addEventListener("beforeunload", (event) => isDirty() && event.preventDefault());
 
 // The VM can be started and stopped elsewhere meanwhile.
@@ -554,16 +613,13 @@ async function watch() {
   try {
     const { vms } = await call("GET", vm.list);
     const now = vms.find((v) => v.id === vm.id)?.state || null;
-    const [word] = STATES[now] || [""];
-    $("state").hidden = !now;
-    $("state").dataset.state = now || "";
-    $("state-word").textContent = word;
     if (shown && state !== now && !saving) {
       const answer = await call("GET", vm.path("settings"));
       state = now;
       if (isDirty()) {
         shown.open = answer.open;
-        update();
+        draw();
+        if (inputs.size) update();
       } else if (!document.querySelector("dialog[open]")) take(answer);
     }
     state = now;

@@ -35,7 +35,12 @@ function patch(old, now) {
     }
     // A tab's page loads again only if it is to be another one. Its classes it changes itself, to expand.
     if (from.nodeName === "IFRAME") {
-      if (from.getAttribute("src") !== to.getAttribute("src")) from.setAttribute("src", to.getAttribute("src"));
+      const src = to.getAttribute("src");
+      const at = from.dataset.at || from.getAttribute("src");
+      // Within the same page, so that what it holds stays and Back does not count it twice.
+      if (at !== src && at.split("#")[0] === src.split("#")[0]) from.contentWindow.location.replace(src);
+      else if (at !== src) from.setAttribute("src", src);
+      from.dataset.at = src;
       return;
     }
     for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && name !== "style") from.removeAttribute(name);
@@ -233,17 +238,19 @@ function vmPage(site, vm, route, settings) {
   const actions = vm.id && [
     canStart(vm) && button(vm.state === "suspended" ? "Resume" : "Start", "play", "btn-primary", { "data-do": "start", ...about }),
     canStop(vm) && button("Stop", "stop", "", { "data-do": "stop", ...about }),
+    !vm.problem && h("a", { class: "btn", href: pageOf(site, vm, "console") }, icon("term"), "Console"),
     button("Actions", "down", "", { "data-do": "menu", "data-vm": key, "aria-haspopup": "true" }),
   ];
-  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["settings", "Settings"]] : [])];
+  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"]] : [])];
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "summary";
   const top = head({ glyph: "display", title: vm.name, state: stateOf(state, word), actions, tabs, tab, to: (t) => pageOf(site, vm, t) });
   const wrong = site.failed.get(vm.id) || vm.problem;
   const notes = [site.offline && offlineNote(site), wrong && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, wrong)), more && h("div", { class: "banner", "data-key": "more" }, `${more}.`)];
   const query = new URLSearchParams({ vm: vm.id, ...(site.server && { server: site.id }) });
   if (tab !== "summary") {
-    const src = `/${tab}?${query}${tab === "settings" && route.section ? `#${route.section}` : ""}`;
-    return [top, wrong && h("div", { class: "p-4", "data-key": "notes" }, notes), h("iframe", { class: "min-h-0 w-full flex-1 bg-canvas", "data-key": `${tab} ${key}`, title: `${vm.name}: ${tabs.find(([id]) => id === tab)[1]}`, src, allow: "clipboard-read; clipboard-write" })];
+    const page = tab === "hardware" || tab === "options" ? "settings" : tab;
+    const src = `/${page}?${query}${page === "settings" ? `#${tab}${route.section ? `/${route.section}` : ""}` : ""}`;
+    return [top, wrong && h("div", { class: "p-4", "data-key": "notes" }, notes), h("iframe", { class: "min-h-0 w-full flex-1 bg-canvas", "data-key": `${page} ${key}`, title: vm.name, src, allow: "clipboard-read; clipboard-write" })];
   }
   const bytes = bytesOf(vm.memory);
   const held = vm.usage ? vm.usage.held_mib * 2 ** 20 : 0;

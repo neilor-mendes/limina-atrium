@@ -7,8 +7,8 @@ const RETRY_MS = 2000;
 // 80 by 24 is what a guest takes a serial line for: it has no way to be told another size.
 const term = new Terminal({ cols: 80, rows: 24, scrollback: 5000, disableStdin: true, fontSize: 14 });
 term.open($("screen"));
-$("settings").href = vm.page("settings");
-$("to-serial").href = vm.page("settings", "display");
+$("settings").href = vm.page("hardware");
+$("to-serial").href = vm.page("hardware", "serial");
 
 const expanded = () => document.body.classList.contains("expanded");
 // Nothing but the terminal, for the picture of it in a VM's summary.

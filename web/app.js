@@ -134,7 +134,7 @@ function routeOf(hash) {
     }
   });
   if (kind === "server") return { kind, site: rest[0], tab: rest[1] || "summary" };
-  if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] || "summary", section: rest[3] };
+  if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] === "settings" ? "hardware" : rest[2] || "summary", section: rest[3] };
   return { kind: "all", tab: rest[0] === "vms" ? "vms" : "overview" };
 }
 let hash = location.hash;
@@ -200,7 +200,10 @@ addEventListener("hashchange", async () => {
   const to = location.hash;
   if (to === hash) return;
   const mayLeave = $("main").querySelector(":scope > iframe")?.contentWindow?.mayLeave;
-  if (mayLeave) {
+  const [from, next] = [route, routeOf(to)];
+  const own = (r) => r.tab === "hardware" || r.tab === "options";
+  const stays = own(from) && own(next) && from.site === next.site && from.vm === next.vm;
+  if (mayLeave && !stays) {
     history.replaceState(null, "", hash || "#all/overview");
     if (leaving) return;
     leaving = true;
@@ -254,7 +257,7 @@ function openMenu(at) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Settings", go("settings"))]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const by = at.getBoundingClientRect();
   menu.style.left = `${Math.max(8, by.right - menu.offsetWidth)}px`;
@@ -317,9 +320,29 @@ async function openMaking(site) {
   $("making-error").textContent = "";
   $("new-server").replaceChildren(...on.map((s) => new Option(s.name, s.id, false, s === making)));
   $("making").showModal();
-  $("new-name").focus();
+  toStep(0);
   await offer();
 }
+
+const STEPS = ["Name and server", "CPU and memory", "Disk", "Installer", "Review"];
+let step = 0;
+function toStep(to) {
+  step = to;
+  const last = step === STEPS.length - 1;
+  for (const at of document.querySelectorAll(".step")) at.hidden = Number(at.dataset.step) !== step;
+  $("steps").replaceChildren(...STEPS.map((name, i) => h("li", { class: `flex items-center gap-2 text-help ${i === step ? "font-semibold" : "text-muted"}`, "aria-current": i === step && "step" },
+    h("span", { class: `grid size-5 shrink-0 place-items-center rounded-full ring-1 ${i < step ? "bg-primary text-on-solid ring-primary" : i === step ? "text-ink ring-2 ring-primary" : "ring-border"}` }, i < step ? icon("check", "size-3") : String(i + 1)), h("span", { class: "max-sm:sr-only" }, name, i < step && h("span", { class: "sr-only" }, ", done")))));
+  $("making-back").hidden = step === 0;
+  $("making-go").textContent = last ? "Create" : "Next";
+  $("making-error").textContent = "";
+  if (last) {
+    const installer = $("new-installer");
+    const pairs = [["Name", $("new-name").value], ["Server", making.name], ["Virtual CPUs", $("new-cpus").value], ["Memory", `Up to ${sizeOf($("new-memory").value.trim())}`], ["Disk", sizeOf($("new-size").value.trim())], ["Installer", installer.value === "path" ? $("new-path").value : installer.selectedOptions[0].text], ["Window", $("new-window").checked ? "On the Mac" : "None"]];
+    $("new-review").replaceChildren(...pairs.flatMap(([name, value]) => [h("dt", { class: "text-muted" }, name), h("dd", { class: "wrap-anywhere" }, value)]));
+    $("making-go").focus();
+  } else document.querySelector(`.step[data-step="${step}"] :is(input, select)`).focus();
+}
+$("making-back").onclick = () => toStep(step - 1);
 
 // What the server chosen has for a new VM.
 async function offer() {
@@ -360,6 +383,8 @@ $("making-cancel").onclick = () => $("making").close();
 
 $("making-form").onsubmit = async (event) => {
   event.preventDefault();
+  for (const at of document.querySelectorAll(`.step[data-step="${step}"] :is(input, select)`)) if (!at.reportValidity()) return;
+  if (step < STEPS.length - 1) return toStep(step + 1);
   const site = making;
   const from = $("new-installer").value;
   const installer = from === "none" ? null : from === "path" ? { path: $("new-path").value.trim() } : { image: from.slice("image:".length) };

@@ -143,22 +143,23 @@ atrium serve --images ~/ISOs
 The ISOs in it are offered by name, and limina does not ask about a VM made with one: whoever holds
 a key may use everything in that folder, so keep only installers there.
 
-**Move to Trash**, in Settings, deletes a stopped VM with the disks in its folder. Put it back from
+**Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
 the Trash on the Mac. Disk images elsewhere are not touched.
 
 ## The page
 
 On the left are the servers and their VMs, and on the right what is chosen there, in tabs. A server
 has its VMs, which can be picked to start or stop several, and its installer images; a VM has its
-summary, **Console**, **Screen** and **Settings**. The address in the browser names the tab, so it
+summary, **Console**, **Screen**, **Hardware** and **Options**. The address in the browser names the tab, so it
 can be kept or sent. **+** over the servers adds one.
 
 What a server's VMs use is the sum of what limina measures of each: it is not all that Mac is doing.
 
 ## Settings and drives
 
-Settings is a tab laid out as limina's own Settings window, with the same settings. Nothing is
-written until **Save**, the disks included.
+**Hardware** and **Options** list what a VM has, with the settings of limina's own Settings window.
+Choose a row and **Edit…** it, or double-click it. Nothing is written until **Save**, the disks
+included, and what was changed in one tab is saved with the other's.
 
 - A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
@@ -174,7 +175,7 @@ written until **Save**, the disks included.
 
 It shows the firmware, the boot menu and whatever the guest prints on its serial line, and goes on
 from one start to the next. While the VM is stopped it shows the end of its last run. Most guests
-use only their display: set **Serial console** in Settings to have Linux print, and offer a login,
+use only their display: set **Serial console** in Hardware to have Linux print, and offer a login,
 here.
 
 It only watches until you allow typing. limina keeps typing off because the line can be a root
@@ -194,7 +195,7 @@ live and whether typing is on.
 ## Screen (a trial)
 
 **Screen**, beside a running VM, shows its main display and, when you allow it, takes your keyboard
-and mouse. A VM without a window has a display only with **Screen** on in its Settings, and with a
+and mouse. A VM without a window has a display only with **Screen** on under Display in its Hardware, and with a
 limina that knows `offscreen` under `[display]`: limina's own releases do not yet, and start such a
 VM without one.
 
