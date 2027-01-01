@@ -173,7 +173,8 @@ can be kept or sent. **+** over the servers adds one.
 
 **System** is the distribution and release a VM runs, as "Debian 13". limina learns it from the guest
 when it starts and keeps it with the VM, so a stopped one still says it; one that has not started since
-limina could learn it shows a dash until it does.
+limina could learn it shows a dash until it does. Its logo is before the VM's name, or a penguin for a
+Linux without one here.
 
 A VM's summary charts its CPU and memory over the last hour or day, and a server's those of its VMs
 together, from what limina records while they run. **Suspend** writes a VM's session to the disk, and
@@ -294,4 +295,5 @@ and then build Atrium, which carries the file inside it.
 ## License
 
 GPL-2.0-only WITH LicenseRef-limina-exception, as limina, whose code is in it. See `LICENSES/`,
-which also has xterm.js's (MIT).
+which also has xterm.js's (MIT) and where the logos of the distributions are from. Those are trademarks of
+their owners, and only say what a VM runs.

@@ -86,7 +86,7 @@ const facts = (pairs) => h("dl", { class: "grid grid-cols-[6rem_minmax(0,1fr)] g
 // The head of a page: what it is about, what can be done, and its tabs.
 function head({ glyph, title, state, actions, tabs, tab, to }) {
   return h("div", { class: "shrink-0 border-b border-line bg-surface px-4 pt-3" },
-    h("div", { class: "flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2" }, icon(glyph, "size-5 text-muted"), h("h1", { class: "text-heading wrap-anywhere" }, title), h("div", { class: "text-help" }, state), h("div", { class: "ml-auto flex flex-wrap gap-2" }, actions)),
+    h("div", { class: "flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2" }, typeof glyph === "string" ? icon(glyph, "size-5 text-muted") : glyph, h("h1", { class: "text-heading wrap-anywhere" }, title), h("div", { class: "text-help" }, state), h("div", { class: "ml-auto flex flex-wrap gap-2" }, actions)),
     h("nav", { class: "mt-2 flex overflow-x-auto overflow-y-hidden", "aria-label": "Tabs" }, tabs.map(([id, name]) => h("a", { class: "tab", href: to(id), "aria-current": id === tab && "page" }, name))));
 }
 const scroll = (key, ...inside) => h("div", { class: "min-h-0 flex-1 overflow-y-auto p-4", "data-key": key }, h("div", { class: "grid grid-cols-1 gap-4" }, ...inside));
@@ -129,7 +129,7 @@ function tree(sites, route, find, shut) {
     for (const vm of vms) {
       const [state, word] = doing(site, vm);
       const mark = h("span", { class: `state ml-auto ${site.offline ? "opacity-50" : ""}`, "data-state": state, title: word }, h("span", { class: "alert" }, icon("alert")), h("span", { class: "sr-only" }, word));
-      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [icon("display", "text-muted"), h("span", { class: "truncate", title: [vm.name, vm.system].filter(Boolean).join(" · ") }, vm.name), mark], menuOf(site, vm)));
+      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [logo(vm.system), h("span", { class: "truncate", title: [vm.name, vm.system].filter(Boolean).join(" · ") }, vm.name), mark], menuOf(site, vm)));
     }
   }
   if (find && out.length === 1) out.push(h("p", { class: "hint px-2 py-3" }, "Nothing has that name."));
@@ -147,7 +147,7 @@ function vmTable(list, { picked, withServer } = {}) {
     const bytes = bytesOf(vm.memory);
     return row(`${key} ${vm.name}`, [
       ...(picked ? [h("input", { type: "checkbox", class: "check block", "data-do": "pick", "data-vm": key, "aria-label": `Pick ${vm.name}`, disabled: !vm.id, checked: picked.has(key) })] : []),
-      [link(pageOf(site, vm), vm.name), wrong && h("p", { class: "problem max-w-md" }, wrong)],
+      [h("div", { class: "flex items-center gap-2" }, logo(vm.system), link(pageOf(site, vm), vm.name)), wrong && h("p", { class: "problem max-w-md" }, wrong)],
       [stateOf(state, word), more && h("p", { class: "hint" }, more)],
       ...(withServer ? [link(serverPage(site), site.name)] : []),
       vm.system || "—",
@@ -324,7 +324,7 @@ function vmPage(site, vm, route, settings, over) {
   ];
   const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"]] : [])];
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "summary";
-  const top = head({ glyph: "display", title: vm.name, state: stateOf(state, word), actions, tabs, tab, to: (t) => pageOf(site, vm, t) });
+  const top = head({ glyph: logo(vm.system, "size-5"), title: vm.name, state: stateOf(state, word), actions, tabs, tab, to: (t) => pageOf(site, vm, t) });
   const wrong = site.failed.get(vm.id) || vm.problem;
   const notes = [site.offline && offlineNote(site), wrong && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, wrong)), more && h("div", { class: "banner", "data-key": "more" }, `${more}.`)];
   const query = new URLSearchParams({ vm: vm.id, ...(site.server && { server: site.id }) });

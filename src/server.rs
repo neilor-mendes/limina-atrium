@@ -263,6 +263,10 @@ pub fn router(app: App, door: Door) -> Router {
             get(|| asset("text/javascript", include_str!("../web/settings.js"))),
         )
         .route(
+            "/distros.js",
+            get(|| asset("text/javascript", include_str!("../web/distros.js"))),
+        )
+        .route(
             "/view.js",
             get(|| asset("text/javascript", include_str!("../web/view.js"))),
         )
