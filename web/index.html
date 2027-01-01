@@ -9,6 +9,7 @@
 <link rel="apple-touch-icon" href="/touch-icon.png">
 <link rel="stylesheet" href="/app.css">
 <script src="/common.js" defer></script>
+<script src="/distros.js" defer></script>
 <script src="/view.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
@@ -38,8 +39,10 @@
     <a href="#all/overview" class="mr-4 flex items-center gap-2 text-section text-chrome-ink"><img src="/logo.svg" alt="" class="size-5">Atrium</a>
     <label class="hidden h-8 w-full max-w-md items-center gap-2 rounded-control bg-chrome-field px-3 focus-within:outline-2 focus-within:outline-chrome-ink sm:flex" data-icon="search"><input id="find" type="search" class="w-full bg-transparent text-body text-chrome-ink outline-none placeholder:text-chrome-muted" placeholder="Search VMs and servers" aria-label="Search VMs and servers" autocomplete="off"></label>
     <div class="ml-auto flex items-center gap-1">
-      <button id="new-vm" class="chrome-btn ring-1 ring-chrome-muted ring-inset" data-icon="plus">New VM</button>
+      <button id="new-vm" class="chrome-btn max-sm:px-2 ring-1 ring-chrome-muted ring-inset" data-icon="plus"><span class="max-sm:sr-only">New VM</span></button>
+      <a id="keys" href="#keys" class="chrome-btn max-sm:px-2" data-icon="key" hidden><span class="max-sm:sr-only">Keys</span></a>
       <button id="theme" class="chrome-btn px-2" data-icon="theme" aria-label="Light or dark" title="Light or dark"></button>
+      <span id="who" class="max-w-56 truncate px-2 text-help text-chrome-muted max-md:hidden"></span>
       <button id="sign-out" class="chrome-btn">Sign Out</button>
     </div>
   </header>
@@ -79,6 +82,49 @@
     </div>
   </form>
 </dialog>
+<dialog id="taking" class="dialog max-w-md" aria-labelledby="taking-title">
+  <h2 id="taking-title" class="text-heading wrap-anywhere"></h2>
+  <form id="taking-form" class="form mt-4 grid gap-4">
+    <div class="grid gap-1">
+      <label class="label" for="taking-name">Name</label>
+      <input class="field" id="taking-name" maxlength="100" required autocomplete="off">
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="taking-cancel" class="btn">Cancel</button>
+      <button class="btn btn-primary">Take Snapshot</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="keying" class="dialog max-w-md" aria-labelledby="keying-title">
+  <h2 id="keying-title" class="text-heading wrap-anywhere"></h2>
+  <form id="keying-form" class="form mt-4 grid gap-4">
+    <div id="keying-named" class="grid gap-1">
+      <label class="label" for="keying-name">Name</label>
+      <input class="field" id="keying-name" maxlength="100" autocomplete="off" aria-describedby="keying-hint">
+      <p id="keying-hint" class="hint">Whose it is, or what for. It is shown with what is done with the key.</p>
+    </div>
+    <div class="grid gap-1">
+      <label class="label" for="keying-role">Role</label>
+      <select class="field" id="keying-role" aria-describedby="keying-about"></select>
+      <p id="keying-about" class="hint"></p>
+    </div>
+    <p id="keying-note" class="hint empty:hidden"></p>
+    <p id="keying-error" class="problem" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="keying-cancel" class="btn">Cancel</button>
+      <button id="keying-go" class="btn btn-primary"></button>
+    </div>
+  </form>
+  <div id="keying-made" class="mt-2 grid gap-3" hidden>
+    <p class="text-muted">Copy it now: it is shown this once. Whoever has it can do what its role allows.</p>
+    <div class="flex items-start gap-2">
+      <code id="keying-secret" class="block min-w-0 flex-1 p-2 wrap-anywhere"></code>
+      <button type="button" id="keying-copy" class="btn btn-icon" data-icon="copy" aria-label="Copy the key" title="Copy"></button>
+    </div>
+    <p id="keying-copied" class="hint" role="status"></p>
+    <div class="dialog-actions"><button type="button" id="keying-done" class="btn btn-primary">Done</button></div>
+  </div>
+</dialog>
 <dialog id="cloning" class="dialog max-w-md" aria-labelledby="cloning-title">
   <h2 id="cloning-title" class="text-heading wrap-anywhere"></h2>
   <form id="cloning-form" class="form mt-2 grid gap-3">
@@ -94,7 +140,7 @@
     <div id="clone-with-cdroms" class="grid grid-cols-[auto_1fr] items-center gap-x-2" hidden>
       <input id="clone-cdroms" class="check" type="checkbox" aria-describedby="clone-hint-cdroms">
       <label for="clone-cdroms" class="label">Attach the same CD-ROMs</label>
-      <p id="clone-hint-cdroms" class="hint col-start-2">Limina asks on that Mac before the clone first starts with them.</p>
+      <p id="clone-hint-cdroms" class="hint col-start-2">You are asked to agree to them when the clone first starts.</p>
     </div>
     <p class="hint">Inside, the guest is the same: change its host name and SSH host keys if both are to be on one network.</p>
     <p id="cloning-error" class="problem" role="alert"></p>
@@ -154,7 +200,7 @@
         <div class="new-path grid content-start gap-1">
           <label for="new-path" class="label">ISO on that Mac</label>
           <input id="new-path" class="field" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path">
-          <p id="new-hint-path" class="hint">Limina asks on that Mac before the VM first starts with it.</p>
+          <p id="new-hint-path" class="hint">You are asked to agree to it when the VM first starts.</p>
         </div>
         <div class="grid grid-cols-[auto_1fr] items-center gap-x-2">
           <input id="new-window" class="check" type="checkbox" aria-describedby="new-hint-window">

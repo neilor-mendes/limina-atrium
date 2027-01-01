@@ -110,6 +110,7 @@ function say(status) {
   const now = !status.live ? "Not running" : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
   $("status").textContent = status.note && status.live ? `${now} ${status.note}` : now;
   $("control").disabled = !status.live;
+  $("control").hidden = Boolean(status.watch_only);
   $("control").textContent = status.control ? "Only Watch" : "Use Keyboard and Mouse…";
   if (!status.control) held.clear();
   if (status.control && !control) glass.focus({ preventScroll: true });
@@ -144,6 +145,10 @@ function connect() {
       $("off-text").replaceChildren(link, " and reload this page.");
       $("status").textContent = "";
       return;
+    }
+    if (await onlyWatched(answer)) {
+      say({ live: false, control: false, note: ONLY_WATCHED });
+      return void ($("status").textContent = "");
     }
     $("status").textContent = "Trying again…";
     setTimeout(connect, RETRY_MS);

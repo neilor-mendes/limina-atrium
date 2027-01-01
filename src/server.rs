@@ -24,6 +24,7 @@ use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::access::{self, ROLE, Role, Who};
 use crate::console::{self, Levers};
 use crate::control::{Clone as ToClone, Cloning, Control, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
@@ -31,7 +32,8 @@ use crate::limina::Vm;
 use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
-use crate::tasks::{self, Tasks, Who};
+use crate::snapshots::Snapshot;
+use crate::tasks::{self, Tasks};
 use crate::tries::Tries;
 use crate::usage::{Series, Span};
 
@@ -124,12 +126,20 @@ impl Shared {
         Ok(self.who(headers)?.is_some())
     }
 
-    /// The name of the key the request is signed in with.
-    fn who(&self, headers: &HeaderMap) -> anyhow::Result<Option<String>> {
+    /// The key the request is signed in with, and what it may do.
+    pub fn who(&self, headers: &HeaderMap) -> anyhow::Result<Option<Who>> {
+        let key = self.key(headers)?;
+        Ok(key.map(|key| Who {
+            name: key.name,
+            role: Role::said(headers).map_or(key.role, |most| most.min(key.role)),
+        }))
+    }
+
+    fn key(&self, headers: &HeaderMap) -> anyhow::Result<Option<Key>> {
         if let Some(given) = headers.get(header::AUTHORIZATION) {
             let secret = given.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
             return Ok(match secret {
-                Some(secret) => self.keys.find(secret)?.map(|key| key.name),
+                Some(secret) => self.keys.find(secret)?,
                 None => None,
             });
         }
@@ -142,7 +152,7 @@ impl Shared {
             return Ok(None);
         };
         if session.until > Instant::now() && self.keys.holds(&session.key)? {
-            return Ok(Some(session.key.name.clone()));
+            return Ok(Some(session.key.clone()));
         }
         sessions.remove(&id);
         Ok(None)
@@ -192,7 +202,7 @@ impl From<Refusal> for Failure {
         let status = match r {
             Refusal::Unknown => StatusCode::NOT_FOUND,
             Refusal::Conflict(_) => StatusCode::CONFLICT,
-            Refusal::Failed(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Refusal::Agreement { .. } | Refusal::Failed(_) => StatusCode::UNPROCESSABLE_ENTITY,
         };
         Failure(status, r.to_string())
     }
@@ -206,14 +216,25 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/clone", get(cloning).post(clone))
         .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
+        .route("/api/vms/{id}/agree", post(agree))
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
+        .route("/api/vms/{id}/snapshots", get(snapshots).post(snapshot))
+        .route("/api/vms/{id}/snapshots/{snapshot}/restore", post(go_back))
+        .route(
+            "/api/vms/{id}/snapshots/{snapshot}/delete",
+            post(drop_snapshot),
+        )
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
+        .route("/api/me", get(access::me))
+        .route("/api/keys", get(access::list).post(access::create))
+        .route("/api/keys/role", post(access::change))
+        .route("/api/keys/revoke", post(access::revoke))
         .route("/api/servers", get(servers::list).post(servers::add))
         .route("/api/servers/look", post(servers::look))
         .route("/api/servers/{id}", delete(servers::remove))
@@ -261,6 +282,10 @@ pub fn router(app: App, door: Door) -> Router {
         .route(
             "/settings.js",
             get(|| asset("text/javascript", include_str!("../web/settings.js"))),
+        )
+        .route(
+            "/distros.js",
+            get(|| asset("text/javascript", include_str!("../web/distros.js"))),
         )
         .route(
             "/view.js",
@@ -401,11 +426,23 @@ async fn need_key(
         return Err(Failure::wait(left));
     }
     if let Some(who) = app.who(request.headers())? {
-        request.extensions_mut().insert(Who(who));
         if with_key {
             app.tries.right(from);
         }
-        return Ok(next.run(request).await);
+        let role = who.role;
+        let needed = access::needed(request.method(), request.uri().path());
+        if role < needed {
+            let why = format!(
+                "This needs the role {}, and this key's is {}.",
+                needed.name(),
+                role.name()
+            );
+            return Err(Failure(StatusCode::FORBIDDEN, why));
+        }
+        request.extensions_mut().insert(who);
+        let mut response = next.run(request).await;
+        response.headers_mut().insert(ROLE, role.header());
+        return Ok(response);
     }
     if with_key {
         app.tries.wrong(from, Instant::now());
@@ -461,6 +498,8 @@ async fn sign_out(
 #[derive(Serialize)]
 struct Listing {
     server: String,
+    /// What who asks may do here. Another server is asked with a key of its own.
+    role: Role,
     vms: Vec<Vm>,
 }
 
@@ -475,10 +514,13 @@ async fn blocking<T: Send + 'static, E: Into<Failure> + Send + 'static>(
         .map_err(Into::into)
 }
 
-async fn vms(State(app): State<App>) -> Result<Json<Listing>, Failure> {
+async fn vms(
+    State(app): State<App>,
+    Extension(Who { role, .. }): Extension<Who>,
+) -> Result<Json<Listing>, Failure> {
     let server = app.name.clone();
     let vms = blocking(app, Control::list).await?;
-    Ok(Json(Listing { server, vms }))
+    Ok(Json(Listing { server, role, vms }))
 }
 
 async fn means(State(app): State<App>) -> Result<Json<Means>, Failure> {
@@ -508,8 +550,37 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<Status
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn start(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
-    blocking(app, move |c| c.start(&id)).await.map(Json)
+async fn start(State(app): State<App>, Path(id): Path<String>) -> Result<Response, Failure> {
+    started(blocking(app, move |c| Ok::<_, Failure>(c.start(&id))).await?)
+}
+
+#[derive(Deserialize)]
+struct Agree {
+    /// The `agree` of the refusal that said what is agreed to.
+    agree: String,
+}
+
+async fn agree(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(to): Json<Agree>,
+) -> Result<Response, Failure> {
+    started(blocking(app, move |c| Ok::<_, Failure>(c.agree(&id, &to.agree))).await?)
+}
+
+/// A VM that needs agreement is refused with what it asks, and with what says that it was shown.
+fn started(vm: Result<Vm, Refusal>) -> Result<Response, Failure> {
+    match vm {
+        Ok(vm) => Ok(Json(vm).into_response()),
+        Err(refusal) => {
+            let why = refusal.to_string();
+            let Refusal::Agreement { asks, token } = refusal else {
+                return Err(refusal.into());
+            };
+            let said = json!({ "error": why, "asks": asks, "agree": token });
+            Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response())
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -530,6 +601,45 @@ async fn stop(
 
 async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
     blocking(app, move |c| c.suspend(&id)).await.map(Json)
+}
+
+async fn snapshots(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Snapshot>>, Failure> {
+    blocking(app, move |c| c.snapshots(&id)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct Snap {
+    name: String,
+}
+
+async fn snapshot(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(Snap { name }): Json<Snap>,
+) -> Result<Json<Snapshot>, Failure> {
+    blocking(app, move |c| c.take_snapshot(&id, &name))
+        .await
+        .map(Json)
+}
+
+async fn go_back(
+    State(app): State<App>,
+    Path((id, snapshot)): Path<(String, String)>,
+) -> Result<Json<Snapshot>, Failure> {
+    blocking(app, move |c| c.go_back(&id, &snapshot))
+        .await
+        .map(Json)
+}
+
+async fn drop_snapshot(
+    State(app): State<App>,
+    Path((id, snapshot)): Path<(String, String)>,
+) -> Result<StatusCode, Failure> {
+    blocking(app, move |c| c.remove_snapshot(&id, &snapshot)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn usage(
@@ -610,7 +720,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
-        let key = keys.create("test").unwrap();
+        let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
         let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
         let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
@@ -646,6 +756,154 @@ mod tests {
         (parts.status, parts.headers, body)
     }
 
+    /// Every route, and the least role that may use it.
+    #[tokio::test]
+    async fn each_role_may_do_what_it_is_for() {
+        let site = site();
+        let key = |role: Role| site.app.keys.create(role.name(), role).unwrap();
+        let roles = [Role::Viewer, Role::Operator, Role::Administrator].map(|r| (r, key(r)));
+        for (method, path, least) in [
+            ("GET", "/api/me", Role::Viewer),
+            ("GET", "/api/vms", Role::Viewer),
+            ("GET", "/api/vms/new", Role::Viewer),
+            ("GET", "/api/vms/usage/hour", Role::Viewer),
+            ("GET", "/api/vms/u/usage/hour", Role::Viewer),
+            ("GET", "/api/vms/u/clone", Role::Viewer),
+            ("GET", "/api/vms/u/settings", Role::Viewer),
+            ("GET", "/api/vms/u/console", Role::Viewer),
+            ("GET", "/api/vms/u/screen", Role::Viewer),
+            ("GET", "/api/tasks/0", Role::Viewer),
+            ("GET", "/api/servers", Role::Viewer),
+            ("GET", "/api/servers/x/vms", Role::Viewer),
+            ("GET", "/api/servers/x/vms/u/settings", Role::Viewer),
+            ("POST", "/api/vms/no/start", Role::Operator),
+            ("POST", "/api/vms/no/stop", Role::Operator),
+            ("POST", "/api/vms/no/suspend", Role::Operator),
+            ("POST", "/api/servers/x/vms/u/start", Role::Operator),
+            ("POST", "/api/servers/x/vms/u/agree", Role::Administrator),
+            ("POST", "/api/servers/x/vms/new", Role::Administrator),
+            ("POST", "/api/servers/x/vms/u/%73tart", Role::Administrator),
+            ("POST", "/api/vms/new", Role::Administrator),
+            ("POST", "/api/vms/no/agree", Role::Administrator),
+            ("GET", "/api/vms/u/snapshots", Role::Viewer),
+            ("POST", "/api/vms/no/snapshots", Role::Operator),
+            (
+                "POST",
+                "/api/vms/no/snapshots/s/restore",
+                Role::Administrator,
+            ),
+            (
+                "POST",
+                "/api/vms/no/snapshots/s/delete",
+                Role::Administrator,
+            ),
+            ("POST", "/api/vms/no/clone", Role::Administrator),
+            ("POST", "/api/vms/no/delete", Role::Administrator),
+            ("POST", "/api/vms/no/settings", Role::Administrator),
+            ("GET", "/api/keys", Role::Administrator),
+            ("POST", "/api/keys", Role::Administrator),
+            ("POST", "/api/keys/role", Role::Administrator),
+            ("POST", "/api/keys/revoke", Role::Administrator),
+            ("POST", "/api/servers", Role::Administrator),
+            ("POST", "/api/servers/look", Role::Administrator),
+            ("DELETE", "/api/servers/x", Role::Administrator),
+        ] {
+            for (role, key) in &roles {
+                let bearer = format!("Bearer {key}");
+                let auth = ("authorization", bearer.as_str());
+                let (status, _, why) = send(&site, method, path, &[auth], "{}").await;
+                assert_ne!(status, 401, "{method} {path}");
+                assert_eq!(
+                    status == 403,
+                    *role < least,
+                    "{role:?} {method} {path}: {why}"
+                );
+                // Whoever passes a request on can lower it, and not raise it.
+                let lowered = [auth, (ROLE, "viewer")];
+                let (status, _, _) = send(&site, method, path, &lowered, "{}").await;
+                assert_eq!(
+                    status == 403,
+                    Role::Viewer < least,
+                    "{role:?} {method} {path}"
+                );
+                let raised = [auth, (ROLE, "administrator")];
+                let (status, _, _) = send(&site, method, path, &raised, "{}").await;
+                assert_eq!(status == 403, *role < least, "{role:?} {method} {path}");
+            }
+        }
+        assert!(!site.dir.path().join("calls").exists());
+    }
+
+    #[tokio::test]
+    async fn an_administrator_manages_the_keys() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let ask = async |path: &str, body: &str| send(&site, "POST", path, &auth, body).await;
+
+        let (status, _, made) = ask("/api/keys", r#"{"name":"tv","role":"viewer"}"#).await;
+        assert_eq!(status, 200, "{made}");
+        let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+        let tv = made["key"].as_str().unwrap().to_string();
+        assert_eq!(
+            ask("/api/keys", r#"{"name":"tv","role":"viewer"}"#).await.0,
+            422
+        );
+        assert_eq!(
+            ask("/api/keys", r#"{"name":"x","role":"root"}"#).await.0,
+            422
+        );
+
+        let (_, _, listed) = send(&site, "GET", "/api/keys", &auth, "").await;
+        assert!(
+            !listed.contains("hash") && !listed.contains(&tv),
+            "{listed}"
+        );
+        assert!(
+            listed.contains(r#""name":"tv","role":"viewer""#),
+            "{listed}"
+        );
+
+        let body = format!(r#"{{"key":"{tv}"}}"#);
+        let (_, headers, _) = send(&site, "POST", "/api/session", &[HERE], &body).await;
+        let set = headers["set-cookie"].to_str().unwrap();
+        let cookie = ("cookie", set.split(';').next().unwrap());
+        let (_, _, me) = send(&site, "GET", "/api/me", &[cookie], "").await;
+        assert_eq!(me, r#"{"name":"tv","role":"viewer"}"#);
+        let (_, _, vms) = send(&site, "GET", "/api/vms", &[cookie], "").await;
+        assert!(vms.contains(r#""role":"viewer""#), "{vms}");
+
+        // A browser signed in as what the key was, is not as what it is now.
+        let role = r#"{"name":"tv","role":"operator"}"#;
+        assert_eq!(ask("/api/keys/role", role).await.0, 204);
+        assert_eq!(send(&site, "GET", "/api/me", &[cookie], "").await.0, 401);
+
+        let (status, _, why) = ask("/api/keys/revoke", r#"{"name":"test"}"#).await;
+        assert!(status == 422 && why.contains("only administrator"), "{why}");
+        assert_eq!(ask("/api/keys/revoke", r#"{"name":"tv"}"#).await.0, 204);
+        assert!(site.app.keys.find(&tv).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn what_a_vm_asks_is_told_and_agreed_to_over_http() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        std::fs::write(site.dir.path().join("vm.liminavm/asks"), "/a.iso").unwrap();
+        let (status, _, said) = send(&site, "POST", "/api/vms/u/start", &auth, "").await;
+        assert_eq!(status, 422);
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert!(said["asks"].as_str().unwrap().contains("/a.iso"), "{said}");
+        let path = "/api/vms/u/agree";
+        let (status, _, _) = send(&site, "POST", path, &auth, r#"{"agree":"x"}"#).await;
+        assert_eq!(status, 422);
+        let agree = json!({ "agree": said["agree"] }).to_string();
+        let (status, _, body) = send(&site, "POST", path, &auth, &agree).await;
+        assert_eq!(status, 200, "{body}");
+        let force = r#"{"force":true}"#;
+        send(&site, "POST", "/api/vms/u/stop", &auth, force).await;
+    }
+
     const HERE: (&str, &str) = ("origin", "http://localhost:7345");
 
     #[tokio::test]
@@ -660,6 +918,12 @@ mod tests {
             ("GET", "/api/vms/u/usage/day"),
             ("GET", "/api/vms/usage/hour"),
             ("GET", "/api/tasks/0"),
+            ("GET", "/api/me"),
+            ("GET", "/api/keys"),
+            ("POST", "/api/keys"),
+            ("POST", "/api/keys/role"),
+            ("POST", "/api/keys/revoke"),
+            ("POST", "/api/vms/u/agree"),
             ("GET", "/api/vms/u/settings"),
             ("GET", "/api/servers"),
             ("POST", "/api/servers"),
@@ -688,7 +952,7 @@ mod tests {
         assert!(body.contains(r#""server":"mac""#) && body.contains(r#""state":"stopped""#));
         assert_eq!(send(&site, "GET", "/", &[], "").await.0, 200);
         // Revoked in a terminal, with the server running.
-        site.app.keys.revoke("test").unwrap();
+        site.app.keys.revoke("test", false).unwrap();
         assert_eq!(send(&site, "GET", "/api/vms", &auth, "").await.0, 401);
     }
 
@@ -713,7 +977,7 @@ mod tests {
         let (status, _, _) = send(&site, "POST", "/api/vms/u/start", &[cookie], "").await;
         assert_eq!(status, 403, "no origin");
 
-        site.app.keys.revoke("test").unwrap();
+        site.app.keys.revoke("test", false).unwrap();
         assert_eq!(send(&site, "GET", "/api/vms", &[cookie], "").await.0, 401);
     }
 

@@ -24,7 +24,7 @@ use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::console::{Gone, Typing, allow, find, pause, send, signed_in};
+use crate::console::{Gone, Typing, allow, find, may_use, pause, send};
 use crate::limina::{self, Vm};
 use crate::server::Shared;
 
@@ -44,6 +44,8 @@ struct Status {
     name: String,
     live: bool,
     control: bool,
+    /// The page's key does not let it use them.
+    watch_only: bool,
     note: Option<String>,
 }
 
@@ -186,6 +188,7 @@ async fn run(
             name,
             live: false,
             control: false,
+            watch_only: !may_use(app, headers)?,
             note,
         };
         if last.as_ref() != Some(&status) {
@@ -216,6 +219,7 @@ async fn watch(
         name: vm.name.clone(),
         live: true,
         control: false,
+        watch_only: !may_use(app, headers)?,
         note: None,
     };
     let mut hands: Option<Hands> = None;
@@ -269,6 +273,9 @@ async fn watch(
                         status.note = None;
                         if !on {
                             hands = None;
+                        } else if !may_use(app, headers)? {
+                            hands = None;
+                            status.note = Some("Using it needs an operator's key.".into());
                         } else if hands.is_none() {
                             match Hands::take(app, pid).await {
                                 Ok(h) => hands = Some(h),
@@ -301,7 +308,12 @@ async fn watch(
                     say(ws, &status).await?;
                 }
             },
-            _ = signed.tick() => signed_in(app, headers)?,
+            _ = signed.tick() => if status.watch_only == may_use(app, headers)? {
+                status.watch_only = !status.watch_only;
+                hands = None;
+                status.control = false;
+                say(ws, &status).await?;
+            },
         }
     }
 }

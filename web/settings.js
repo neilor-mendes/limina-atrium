@@ -12,6 +12,7 @@ const vm = here();
 
 // As the server last told them, and the same in the form's own values.
 let shown = null;
+let role = "viewer";
 let base = {};
 // What the form holds, by setting.
 let form = {};
@@ -190,6 +191,12 @@ function changes() {
 const isDirty = () => shown !== null && Object.keys(changes()).length > 0;
 
 // Take what the server says as what there is, and drop what was typed.
+// Nothing is open to a key that may only look.
+async function read() {
+  const answer = await call("GET", vm.path("settings"));
+  return may(role, "administrator") ? answer : { ...answer, open: "nothing" };
+}
+
 function take(answer) {
   shown = answer;
   base = valuesOf(answer);
@@ -409,15 +416,16 @@ function draw() {
     h("span", { class: "wrap-anywhere whitespace-normal", title: r.path }, r.swatch && h("span", { class: `mr-2 inline-block size-3 rounded-full bg-vm-${r.swatch}` }), r.parts.join(" · "), r.note && h("span", { class: `ml-3 font-medium ${r.tone || "text-warning"}` }, r.note)),
   ], { "data-row": r.id, "aria-selected": String(r.id === chosen) }));
   const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
-  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, Limina asks you on the Mac before the VM next starts."), trash));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), trash));
 
   const dirty = isDirty();
   const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
   $("note").hidden = open === "all";
-  $("note").textContent = open === "outside"
+  const reader = !may(role, "administrator");
+  $("note").textContent = reader ? "Your key lets you see these settings. An administrator's can change them." : open === "outside"
     ? "This VM is suspended, and goes on with what it was saved with. Resume it and shut it down to change the settings that are locked."
     : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings."}`;
-  $("status").textContent = dirty ? "They apply the next time the VM starts." : "Changes apply the next time the VM starts.";
+  $("status").textContent = reader ? "" : dirty ? "They apply the next time the VM starts." : "Changes apply the next time the VM starts.";
   $("unsaved").textContent = dirty ? `${many(count, "change")} not saved.` : "";
   $("save").disabled = !dirty || saving || open === "nothing";
   $("save").textContent = saving ? "Saving…" : "Save";
@@ -631,7 +639,7 @@ async function save() {
     error = e;
     saving = false;
     // A disk may have grown before what failed.
-    const now = await call("GET", vm.path("settings")).catch(() => null);
+    const now = await read().catch(() => null);
     if (now && now.revision === shown.revision) {
       shown.open = now.open;
       for (const d of drives) {
@@ -651,7 +659,8 @@ $("save").onclick = save;
 async function load() {
   try {
     const first = !shown;
-    take(await call("GET", vm.path("settings")));
+    role = await roleIn(await call("GET", vm.list));
+    take(await read());
     $("error").textContent = "";
     if (first) visit();
   } catch (e) {
@@ -676,7 +685,7 @@ async function watch() {
     const { vms } = await call("GET", vm.list);
     const now = vms.find((v) => v.id === vm.id)?.state || null;
     if (shown && state !== now && !saving) {
-      const answer = await call("GET", vm.path("settings"));
+      const answer = await read();
       state = now;
       if (isDirty()) {
         shown.open = answer.open;

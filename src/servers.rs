@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use axum::Extension;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::access::{ROLE, Role, Who};
 use crate::identity::fingerprint;
 use crate::keys::{random_token, save_private};
 use crate::server::{Failure, Shared};
@@ -342,6 +344,10 @@ fn bad_gateway(name: &str, why: impl std::fmt::Display) -> Failure {
 const KEY_REFUSED: &str =
     "its key is not accepted there any more. Remove it here and add it again with a new key.";
 
+/// An Atrium from before roles would let a viewer type.
+const NOT_ONLY_WATCHED: &str =
+    "its Atrium is too old to let you only watch. Update it there, or use an operator's key.";
+
 #[derive(Deserialize)]
 pub struct Look {
     address: String,
@@ -473,7 +479,11 @@ fn only(headers: &HeaderMap, names: &[HeaderName]) -> HeaderMap {
 
 /// Pass a request on to the server it names, with that server's key in place of what the browser
 /// signed in with.
-pub async fn pass(State(app): State<Arc<Shared>>, request: Request) -> Result<Response, Failure> {
+pub async fn pass(
+    State(app): State<Arc<Shared>>,
+    Extension(who): Extension<Who>,
+    request: Request,
+) -> Result<Response, Failure> {
     let path = request.uri().path();
     let (id, rest) = path
         .strip_prefix("/api/servers/")
@@ -499,6 +509,8 @@ pub async fn pass(State(app): State<Arc<Shared>>, request: Request) -> Result<Re
     if opens_socket {
         headers.extend(only(&parts.headers, &SOCKET));
     }
+    // Its key may be allowed more than who asks is here.
+    headers.insert(ROLE, who.role.header());
     let browser = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
     let body = to_bytes(body, 4 << 10)
         .await
@@ -509,10 +521,18 @@ pub async fn pass(State(app): State<Arc<Shared>>, request: Request) -> Result<Re
         .map_err(|e| bad_gateway(name, format!("{e:#}")))?;
 
     match answer.status() {
+        // What is sent through the socket is not looked at here.
+        StatusCode::SWITCHING_PROTOCOLS
+            if opens_socket
+                && who.role < Role::Operator
+                && Role::said(answer.headers()).is_none_or(|r| r >= Role::Operator) =>
+        {
+            Err(bad_gateway(name, NOT_ONLY_WATCHED))
+        }
         StatusCode::SWITCHING_PROTOCOLS if opens_socket => {
             let browser = browser.ok_or_else(|| bad_gateway(name, "no socket to pass on"))?;
             let far = hyper::upgrade::on(&mut answer);
-            tokio::spawn(join(app, parts.headers, server, browser, far));
+            tokio::spawn(join(app, parts.headers, who, server, browser, far));
             let headers = only(answer.headers(), &SOCKET);
             Ok((StatusCode::SWITCHING_PROTOCOLS, headers, Body::empty()).into_response())
         }
@@ -552,6 +572,7 @@ pub async fn get(app: &Arc<Shared>, id: &str, path: &str) -> Result<serde_json::
 async fn join(
     app: Arc<Shared>,
     headers: HeaderMap,
+    who: Who,
     server: Server,
     browser: hyper::upgrade::OnUpgrade,
     far: hyper::upgrade::OnUpgrade,
@@ -565,7 +586,10 @@ async fn join(
         loop {
             look.tick().await;
             let known = app.servers.get(&server.id);
-            if !matches!(known, Ok(Some(_))) || !matches!(app.signed_in(&headers), Ok(true)) {
+            let same = app
+                .who(&headers)
+                .is_ok_and(|now| now.as_ref() == Some(&who));
+            if !matches!(known, Ok(Some(_))) || !same {
                 return;
             }
         }
@@ -597,12 +621,13 @@ mod tests {
         fingerprint: String,
     }
 
-    /// An Atrium with one VM, `u`, served as to a network but on the loopback.
+    /// An Atrium with one VM, `u`, served as to a network but on the loopback. One named `old` knows
+    /// nothing of roles.
     async fn atrium(name: &str, https: bool) -> Atrium {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
-        let key = keys.create("test").unwrap();
+        let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), Secrets::Memory);
         let tasks = crate::tasks::Tasks::open(&dir.path().join("atrium.db")).unwrap();
         let app = Shared::new(fake(dir.path()), keys, servers, tasks, name.into());
@@ -613,7 +638,18 @@ mod tests {
         if https {
             let config = identity.server_config().unwrap();
             let config = axum_server::tls_rustls::RustlsConfig::from_config(config);
-            let router = router(app.clone(), Door::network(at, name)).into_make_service();
+            let mut router = router(app.clone(), Door::network(at, name));
+            if name == "old" {
+                router = router.layer(axum::middleware::from_fn(
+                    async |mut request: Request, next: axum::middleware::Next| {
+                        request.headers_mut().remove(ROLE);
+                        let mut answer = next.run(request).await;
+                        answer.headers_mut().remove(ROLE);
+                        answer
+                    },
+                ));
+            }
+            let router = router.into_make_service();
             let server = axum_server::from_tcp_rustls(listener, config).unwrap();
             tokio::spawn(server.serve(router));
         } else {
@@ -731,7 +767,7 @@ mod tests {
         assert_eq!(here.ask("GET", &other, "").await.0, 404, "only its VMs");
 
         // Not a 401, which is about the key to this one.
-        there.app.keys.revoke("test").unwrap();
+        there.app.keys.revoke("test", false).unwrap();
         let (status, why) = here.ask("GET", &vms, "").await;
         assert!(status == 502 && why.contains("not accepted"), "{why}");
         let gone = format!("/api/servers/{}", added.id);
@@ -780,6 +816,48 @@ mod tests {
             status == 422 && why.contains("another certificate"),
             "{why}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_here_is_one_there_or_does_not_watch() {
+        let here = atrium("here", false).await;
+        let viewer = here.app.keys.create("tv", Role::Viewer).unwrap();
+        for name in ["new", "old"] {
+            let there = atrium(name, true).await;
+            let (_, added) = here.add(&there, &there.key).await;
+            let added: Server = serde_json::from_str(&added).unwrap();
+            let _vm = Supervisor::start(&there.dir.path().join("vm.liminavm"));
+            let url = format!(
+                "ws://{}/api/servers/{}/vms/u/console",
+                here.address, added.id
+            );
+            let mut request = url.into_client_request().unwrap();
+            let bearer = format!("Bearer {viewer}").parse().unwrap();
+            request.headers_mut().insert("authorization", bearer);
+            let opened = tokio_tungstenite::connect_async(request).await;
+            if name == "old" {
+                match opened {
+                    Err(tungstenite::Error::Http(r)) => assert_eq!(r.status().as_u16(), 502),
+                    other => panic!("a viewer could type there: {:?}", other.map(|_| ())),
+                }
+                continue;
+            }
+            let mut ws = opened.unwrap().0;
+            until(&mut ws, "watching", |_, s| s["watch_only"] == true).await;
+            ws.send(tungstenite::Message::text("type")).await.unwrap();
+            until(&mut ws, "refused", |_, s| {
+                assert_ne!(s["typing"], true);
+                s["note"].is_string()
+            })
+            .await;
+            // One who is no longer a viewer opens it anew, and is then told what it may.
+            here.app.keys.set_role("tv", Role::Operator, true).unwrap();
+            let end = async { while let Some(Ok(_)) = ws.next().await {} };
+            timeout(Duration::from_secs(5), end)
+                .await
+                .expect("it goes on");
+            here.app.keys.set_role("tv", Role::Viewer, true).unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -29,7 +29,7 @@ use crate::mac::free_space;
 use crate::settings::{self, Qcow2};
 
 /// Kept beside the definition, and copied when there.
-const STATE: [&str; 2] = ["efi.vars", "tpm.state"];
+pub const STATE: [&str; 2] = ["efi.vars", "tpm.state"];
 /// Like `cp -S` without the zeros: libc has no name for it.
 const COPYFILE_DATA_SPARSE: libc::copyfile_flags_t = 1 << 27;
 
@@ -74,6 +74,8 @@ pub struct Plan {
     agreed: Agreed,
     /// Each file, and its place in the new bundle.
     files: Vec<(PathBuf, PathBuf)>,
+    /// What it runs, which its clone does too.
+    system: Option<String>,
 }
 
 /// What a clone of the stopped VM in `bundle` is made of. Without `cdroms` it has none.
@@ -85,6 +87,7 @@ pub fn plan(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
         definition: DocumentMut::new(),
         agreed,
         files: Vec::new(),
+        system: crate::limina::system(bundle),
     };
     for name in STATE {
         if bundle.join(name).is_file() {
@@ -188,7 +191,7 @@ impl Plan {
         }
         ensure!(
             inside.is_some() || self.agreed.to_write(&at),
-            "Nobody agreed on the Mac yet that the VM may use {}. Start it there first.",
+            "Nobody agreed yet that the VM may use {}. Start it once first.",
             at.display()
         );
         if let Some((_, to)) = self.files.iter().find(|(from, _)| *from == at) {
@@ -253,13 +256,19 @@ impl Plan {
         let at = bundle.join("vm.toml");
         let made: DocumentMut = std::fs::read_to_string(&at)?.parse()?;
         std::fs::write(&at, with_identity(self.definition, &made, ssh_port)?)?;
+        // Known before the clone has started. The rest of the file is the other VM's own.
+        if let Some(system) = self.system {
+            let mut state = DocumentMut::new();
+            state["system"] = value(system);
+            std::fs::write(bundle.join("state.toml"), state.to_string())?;
+        }
         ensure!(!to.exists(), "{} was made meanwhile.", to.display());
         std::fs::rename(bundle, to).context("putting it in the library")
     }
 }
 
 /// Copy a file, sharing its blocks where the volume can, and without filling its holes.
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub fn copy(from: &Path, to: &Path) -> Result<()> {
     let (from, to) = (
         CString::new(from.as_os_str().as_bytes())?,
         CString::new(to.as_os_str().as_bytes())?,
@@ -338,6 +347,8 @@ path = "OUT/folder"
         ] {
             std::fs::write(bundle.join(name), "its own").unwrap();
         }
+        let state = "guest_pointer = true\nsystem = \"Debian 13\"\n";
+        std::fs::write(bundle.join("state.toml"), state).unwrap();
         for name in ["root.raw", "shared.raw", "a.iso"] {
             std::fs::write(outside.join(name), format!("outside {name}")).unwrap();
         }
@@ -407,12 +418,12 @@ path = "OUT/folder"
         for name in [
             "fido-credentials.json",
             "pipeline-cache.key",
-            "state.toml",
             "logs/x",
             "run/usage",
         ] {
             assert!(!new.join(name).exists(), "{name}");
         }
+        assert_eq!(read("state.toml"), "system = \"Debian 13\"\n");
         std::fs::write(new.join("disks/root.raw"), "changed").unwrap();
         assert_eq!(
             std::fs::read(old.join("disks/root.raw")).unwrap(),

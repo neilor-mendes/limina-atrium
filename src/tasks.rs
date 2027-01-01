@@ -20,6 +20,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::access::Who;
 use crate::server::{Failure, Shared};
 use crate::servers;
 
@@ -31,10 +32,6 @@ const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1500 })
 const LONGEST: Duration = Duration::from_secs(600);
 /// How long a VM may seem to do nothing about it: limina gives a suspend 75 seconds.
 const UNHEARD: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 90_000 });
-
-/// The name of the key a request came with.
-#[derive(Clone)]
-pub struct Who(pub String);
 
 pub struct Tasks {
     db: Mutex<Connection>,
@@ -246,10 +243,25 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
     };
     let (what, vm) = match *rest {
         [] if method == Method::DELETE => ("Remove server", None),
+        ["keys"] if method == Method::POST => ("Create key", None),
+        ["keys", "role"] if method == Method::POST => ("Change key role", None),
+        ["keys", "revoke"] if method == Method::POST => ("Revoke key", None),
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
+        ["vms", id, "snapshots"] if method == Method::POST => {
+            ("Take snapshot", Some(id.to_string()))
+        }
+        ["vms", id, "snapshots", _, verb] if method == Method::POST => {
+            let what = match verb {
+                "restore" => "Go back to snapshot",
+                "delete" => "Delete snapshot",
+                _ => return None,
+            };
+            (what, Some(id.to_string()))
+        }
         ["vms", id, verb] if method == Method::POST => {
             let what = match verb {
                 "start" => "Start",
+                "agree" => "Agree and start",
                 "stop" if said.force => "Force stop",
                 "stop" => "Shut down",
                 "suspend" => "Suspend",
@@ -296,7 +308,7 @@ fn with_id<'a>(vms: &'a [Value], id: &str) -> Option<&'a Value> {
 /// end even if whoever asked goes away.
 pub async fn record(
     State(app): State<Arc<Shared>>,
-    Extension(Who(who)): Extension<Who>,
+    Extension(Who { name: who, .. }): Extension<Who>,
     request: Request,
     next: Next,
 ) -> Result<Response, Failure> {
@@ -513,6 +525,14 @@ mod tests {
             ("servers/s/vms/u/suspend", "", "Suspend|s|u|"),
             ("vms/u/settings", "{\"change\":{}}", "Change settings||u|"),
             ("servers/s/vms/new", r#"{"name":"x"}"#, "Create VM|s||x"),
+            ("keys/role", r#"{"name":"x"}"#, "Change key role|||x"),
+            ("vms/u/agree", "{}", "Agree and start||u|"),
+            ("vms/u/snapshots", r#"{"name":"x"}"#, "Take snapshot||u|"),
+            (
+                "servers/s/vms/u/snapshots/i/restore",
+                "",
+                "Go back to snapshot|s|u|",
+            ),
             (
                 "servers",
                 r#"{"address":"a:1","key":"k"}"#,

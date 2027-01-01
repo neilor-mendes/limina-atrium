@@ -29,6 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
+use crate::access::Role;
 use crate::limina::{self, Vm};
 use crate::server::Shared;
 
@@ -46,6 +47,8 @@ struct Status {
     /// The line is attached. Without it, `note` says why when that is not that the VM is stopped.
     live: bool,
     typing: bool,
+    /// The page's key does not let it type.
+    watch_only: bool,
     /// What was shown before is not continued by what comes next.
     clear: bool,
     note: Option<String>,
@@ -80,6 +83,7 @@ async fn run(
                         name: vm.name.clone(),
                         live: true,
                         typing: false,
+                        watch_only: !may_use(app, headers)?,
                         clear: true,
                         note: None,
                     };
@@ -103,6 +107,7 @@ async fn run(
             name,
             live: false,
             typing: false,
+            watch_only: !may_use(app, headers)?,
             clear: false,
             note,
         };
@@ -150,6 +155,10 @@ async fn pump(
                 Some(Ok(Message::Text(what))) => {
                     status.note = None;
                     match what.as_str() {
+                        "type" if !may_use(app, headers)? => {
+                            typing = None;
+                            status.note = Some("Typing needs an operator's key.".into());
+                        }
                         "type" if typing.is_none() => match allow(app, pid, LEVER).await {
                             Ok(t) => typing = Some(t),
                             Err(e) => status.note = Some(format!("Typing stays off: {e:#}")),
@@ -163,7 +172,12 @@ async fn pump(
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Gone),
                 Some(Ok(_)) => {}
             },
-            _ = look.tick() => signed_in(app, headers)?,
+            _ = look.tick() => if status.watch_only == may_use(app, headers)? {
+                status.watch_only = !status.watch_only;
+                typing = None;
+                status.typing = false;
+                say(ws, &status).await?;
+            },
         }
     }
 }
@@ -187,6 +201,14 @@ pub async fn pause(ws: &mut WebSocket, app: &Shared, headers: &HeaderMap) -> Res
 pub fn signed_in(app: &Shared, headers: &HeaderMap) -> Result<(), Gone> {
     match app.signed_in(headers) {
         Ok(true) => Ok(()),
+        _ => Err(Gone),
+    }
+}
+
+/// Whether the page may type, click and the like, and not only watch.
+pub fn may_use(app: &Shared, headers: &HeaderMap) -> Result<bool, Gone> {
+    match app.who(headers) {
+        Ok(Some(who)) => Ok(who.role >= Role::Operator),
         _ => Err(Gone),
     }
 }
@@ -436,7 +458,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
-        let key = keys.create("test").unwrap();
+        let key = keys.create("test", Role::Administrator).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let servers = crate::servers::Servers::at(
@@ -598,7 +620,7 @@ pub(crate) mod tests {
         let mut ws = site.open(&[site.bearer()]).await.unwrap();
         ws.send(tungstenite::Message::text("type")).await.unwrap();
         until(&mut ws, "typing", |_, s| s["typing"] == true).await;
-        site.app.keys.revoke("test").unwrap();
+        site.app.keys.revoke("test", false).unwrap();
         let end = async {
             while let Some(Ok(m)) = ws.next().await
                 && !m.is_close()
@@ -607,6 +629,38 @@ pub(crate) mod tests {
         timeout(Duration::from_secs(5), end)
             .await
             .expect("it goes on");
+        soon("the lever is off", || !vm.lever.load(Ordering::SeqCst)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_watches_and_an_operator_made_one_stops_typing() {
+        let site = site().await;
+        let vm = Supervisor::start(&site.bundle());
+        let key = site.app.keys.create("tv", Role::Viewer).unwrap();
+        let bearer = ("authorization", format!("Bearer {key}"));
+        let mut ws = site.open(std::slice::from_ref(&bearer)).await.unwrap();
+        until(&mut ws, "backlog", |b, s| {
+            b == "backlog" && s["watch_only"] == true
+        })
+        .await;
+        ws.send(tungstenite::Message::text("type")).await.unwrap();
+        ws.send(tungstenite::Message::binary("rm")).await.unwrap();
+        until(&mut ws, "refused", |b, s| {
+            assert!(b.is_empty() && s["typing"] != true, "a viewer typed: {b}");
+            s["note"].as_str().is_some_and(|n| n.contains("operator"))
+        })
+        .await;
+        assert!(!vm.lever.load(Ordering::SeqCst));
+
+        site.app.keys.set_role("tv", Role::Operator, true).unwrap();
+        until(&mut ws, "allowed", |_, s| s["watch_only"] == false).await;
+        ws.send(tungstenite::Message::text("type")).await.unwrap();
+        until(&mut ws, "typing", |_, s| s["typing"] == true).await;
+        site.app.keys.set_role("tv", Role::Viewer, true).unwrap();
+        until(&mut ws, "stopped", |_, s| {
+            s["typing"] == false && s["watch_only"] == true
+        })
+        .await;
         soon("the lever is off", || !vm.lever.load(Ordering::SeqCst)).await;
     }
 
