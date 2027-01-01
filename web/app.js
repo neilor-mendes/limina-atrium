@@ -147,7 +147,7 @@ function routeOf(hash) {
       return "";
     }
   });
-  if (kind === "keys") return { kind, tab: "" };
+  if (kind === "keys" || kind === "log") return { kind, tab: "" };
   if (kind === "server") return { kind, site: rest[0], tab: rest[1] || "summary" };
   if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] === "settings" ? "hardware" : rest[2] || "summary", section: rest[3] };
   return { kind: "all", tab: rest[0] === "vms" ? "vms" : "overview" };
@@ -364,13 +364,46 @@ async function lookTasks() {
   tasks = { revision: answer.revision, list: answer.tasks };
   drawTasks();
 }
-function drawTasks() {
-  patch($("tasks"), h("div", null, tasksPanel(tasks.list, tasksOpen, (task) => {
-    const site = task.server ? siteOf(task.server) : sites[0];
-    const name = task.name || site?.vms.find((vm) => vm.id === task.vm)?.name || (task.vm ? "" : task.server_name);
-    return [name || "—", task.server_name || site?.name || "—"];
-  })));
+// What a task was done to, and on which server.
+function nameOfTask(task) {
+  const site = task.server ? siteOf(task.server) : sites[0];
+  const name = task.name || site?.vms.find((vm) => vm.id === task.vm)?.name || (task.vm ? "" : task.server_name);
+  return [name || "—", task.server_name || site?.name || "—"];
 }
+
+function drawTasks() {
+  patch($("tasks"), h("div", null, tasksPanel(tasks.list, tasksOpen, nameOfTask, may(me.role, "administrator"))));
+}
+
+// The log, as far back as was asked for.
+let log = { entries: null, more: false, error: "", find: "", at: -Infinity };
+async function lookLog(older = false) {
+  if (!older && performance.now() - log.at < 10000) return;
+  const mine = log;
+  mine.at = performance.now();
+  const last = older && mine.entries.at(-1).id;
+  try {
+    const { entries, more } = await call("GET", `/api/log?find=${encodeURIComponent(mine.find)}${older ? `&before=${last}` : ""}`);
+    if (older) Object.assign(mine, { entries: [...mine.entries, ...entries], more });
+    // The newest are looked for again; those shown before them stay.
+    else {
+      const from = entries.at(-1)?.id ?? 0;
+      const before = (mine.entries || []).filter((one) => one.id < from);
+      Object.assign(mine, { entries: [...entries, ...before], more: before.length ? mine.more : more });
+    }
+    mine.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    mine.error = why(e);
+  }
+  if (log === mine) draw();
+}
+$("main").addEventListener("input", (event) => {
+  if (event.target.dataset.find !== "log") return;
+  const find = event.target.value.trim();
+  clearTimeout(log.wait);
+  log = { ...log, find, at: performance.now(), wait: setTimeout(() => ((log.entries = null), (log.at = -Infinity), lookLog()), 250) };
+});
 
 // The keys there are, looked at again now and then: a terminal can change them too.
 let keys = { list: null, error: "", at: -Infinity };
@@ -436,6 +469,11 @@ function page() {
     if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "Keys are managed with an administrator's.")];
     lookKeys();
     return ["Keys – Atrium", keysPage(keys.list, keys.error)];
+  }
+  if (route.kind === "log") {
+    if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "The log is read with an administrator's.")];
+    lookLog();
+    return ["Log – Atrium", logPage(log, nameOfTask)];
   }
   const site = siteOf(route.site);
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
@@ -610,6 +648,7 @@ const DO = {
   "go-back": goBack,
   "drop-shot": dropShot,
   "forget-images": forgetImages,
+  older: () => lookLog(true),
   plan: openPlanning,
   "back-up": backUpNow,
   "end-backups": endBackups,

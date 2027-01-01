@@ -291,14 +291,27 @@ function performanceOf(title, usage, { span, tables, bytes }) {
 
 // ---- What was asked
 
-function tasksPanel(tasks, open, nameOf) {
+// All that was asked, and who signed in. `log` is as the server answers it.
+function logPage({ entries, more, error, find }, nameOf) {
+  const top = head({ glyph: "list", title: "Log", state: "", tabs: [], to: () => "" });
+  const when = (ms) => new Date(ms).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const result = (t) => t.ended === null ? stateOf("busy", "In progress") : t.error !== null ? h("span", { class: "flex items-start gap-2 text-danger" }, icon("alert", "mt-0.5"), h("span", { class: "max-w-xl whitespace-normal wrap-anywhere" }, t.error)) : h("span", { class: "flex items-center gap-2" }, icon("check", "text-success"), "Done");
+  return [top, scroll("log", error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, error)),
+    h("section", { class: "panel", "data-key": "log" },
+      h("div", { class: "flex flex-wrap items-center gap-2 border-b border-line p-2" }, h("input", { type: "search", class: "field max-w-sm flex-1", "data-find": "log", value: find, placeholder: "Search the log", "aria-label": "Search the log", autocomplete: "off", spellcheck: "false" }), h("a", { class: "btn", href: `/api/log.csv?find=${encodeURIComponent(find)}`, download: "atrium-log.csv" }, "Export CSV")),
+      !entries ? h("p", { class: "p-4 text-muted", role: "status" }, "Loading") : entries.length ? table(["Time", "Key", "From", "Action", "Object", "Server", "Detail", "Result"], entries.map((t) => { const [name, server] = nameOf(t); return row(String(t.id), [when(t.begun), t.who || h("span", { class: "text-muted" }, "Unknown"), t.sender || h("span", { class: "text-muted" }, "Atrium itself"), t.what, name || "—", server, h("span", { class: "whitespace-normal" }, t.detail || "—"), result(t)]); })) : h("p", { class: "p-4 text-muted" }, find ? "Nothing in the log has that." : "Nothing was asked yet."),
+      more && h("div", { class: "border-t border-line p-2" }, button("Show Older", "", "", { "data-do": "older" }))),
+    h("p", { class: "hint", "data-key": "about" }, "What was changed or refused, sign-ins, and what Atrium did by itself: the last 20,000. It is of what was asked through this Atrium. What was done in Limina's own app is not in it, nor is what was typed in a console."))];
+}
+
+function tasksPanel(tasks, open, nameOf, log) {
   const going = tasks.filter((t) => t.ended === null).length;
   const today = new Date().toDateString();
   const when = (ms) => (new Date(ms).toDateString() === today ? "" : `${new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" })} `) + clock(ms / 1000, { second: "2-digit" });
   const took = (ms) => (ms < 1000 ? "" : ms < 60000 ? `in ${Math.round(ms / 1000)} s` : `in ${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
   const result = (t) => t.ended === null ? stateOf("busy", t.doing || "In progress") : t.error !== null ? h("span", { class: "flex items-start gap-2 text-danger" }, icon("alert", "mt-0.5"), h("span", { class: "max-w-xl whitespace-normal wrap-anywhere" }, `Failed: ${t.error}`)) : h("span", { class: "flex items-center gap-2" }, icon("check", "text-success"), "Done", h("span", { class: "text-muted" }, took(t.ended - t.begun)));
   return h("section", null,
-    h("h2", { class: "flex h-10 items-center border-t border-line px-2 text-help" }, h("button", { type: "button", class: "flex h-8 cursor-pointer items-center gap-2 rounded-control px-2 font-semibold hover:bg-hover", "data-do": "tasks", "aria-expanded": String(open) }, icon(open ? "down" : "right"), "Recent tasks"), h("span", { class: "text-muted", role: "status" }, going ? `${going} in progress` : "")),
+    h("h2", { class: "flex h-10 items-center border-t border-line px-2 text-help" }, h("button", { type: "button", class: "flex h-8 cursor-pointer items-center gap-2 rounded-control px-2 font-semibold hover:bg-hover", "data-do": "tasks", "aria-expanded": String(open) }, icon(open ? "down" : "right"), "Recent tasks"), h("span", { class: "text-muted", role: "status" }, going ? `${going} in progress` : ""), log && h("span", { class: "ml-auto px-2" }, link("#log", "Full Log"))),
     open && h("div", { class: "h-40 overflow-auto border-t border-line", "data-key": "list", tabindex: "0", "aria-label": "Recent tasks" }, tasks.length ? table(["Time", "Task", "Object", "Server", "Key", "Result"], tasks.map((t) => { const [name, server] = nameOf(t); return row(String(t.id), [when(t.begun), t.what, name, server, t.who, result(t)]); })) : h("p", { class: "p-4 text-help text-muted" }, "What is asked here, such as to start a VM, is listed here with what came of it.")));
 }
 

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
 
-//! What was asked through this Atrium, of its own VMs and of other servers', and what came of it.
+//! What was asked through this Atrium, of its own VMs and of other servers', and what came of it. The
+//! last of it is the page's Recent tasks. All of it, with who signed in and what was refused, is the
+//! log, which is an administrator's to read.
 //!
 //! It is in SQLite, in `atrium.db` beside the keys, so that it is there after a restart.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -23,11 +26,18 @@ use serde_json::Value;
 
 use crate::access::Who;
 use crate::backups;
-use crate::server::{Failure, Shared};
+use crate::server::{Failure, Shared, sender};
 use crate::servers;
 
 /// How many are kept.
-const KEPT: i64 = 200;
+const KEPT: i64 = if cfg!(test) { 260 } else { 20_000 };
+/// And how many of what was refused: whoever has no key can add to those, and is not to push the
+/// rest out with them.
+const KEPT_REFUSED: i64 = if cfg!(test) { 20 } else { 1000 };
+/// How many are Recent tasks.
+const RECENT: i64 = 200;
+/// How many of the log are answered at once.
+const PAGE: i64 = 100;
 /// How often a VM is looked at while it shuts down or is suspended.
 const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1500 });
 /// How long a guest may take for it.
@@ -65,6 +75,119 @@ pub struct Task {
     doing: Option<String>,
 }
 
+impl Task {
+    fn from(r: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            doing: None,
+            begun: r.get(1)?,
+            ended: r.get(2)?,
+            who: r.get(3)?,
+            what: r.get(4)?,
+            server: r.get(5)?,
+            server_name: r.get(6)?,
+            vm: r.get(7)?,
+            name: r.get(8)?,
+            error: r.get(9)?,
+        })
+    }
+}
+
+/// One of the log.
+#[derive(Debug, Serialize)]
+struct Entry {
+    #[serde(flatten)]
+    task: Task,
+    /// The address it came from. None for what Atrium did by itself.
+    sender: Option<String>,
+    /// What was changed, or to which role.
+    detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Asked {
+    #[serde(default)]
+    find: String,
+    before: Option<i64>,
+}
+
+pub async fn log(
+    State(app): State<Arc<Shared>>,
+    Query(asked): Query<Asked>,
+) -> Result<Json<Value>, Failure> {
+    let before = asked.before.unwrap_or(i64::MAX);
+    let mut entries = app.tasks.logged(asked.find.trim(), before, PAGE + 1)?;
+    let more = entries.len() as i64 > PAGE;
+    entries.truncate(PAGE as usize);
+    Ok(Json(
+        serde_json::json!({ "entries": entries, "more": more }),
+    ))
+}
+
+/// A field of a CSV file. What a spreadsheet would take for a formula is made text: an address or a
+/// name someone else chose may be one.
+fn field(text: &str) -> String {
+    let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    let mark = if formula { "'" } else { "" };
+    format!("\"{mark}{}\"", text.replace('"', "\"\""))
+}
+
+fn utc(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    // SAFETY: both only read and write what they are given.
+    let t = unsafe {
+        let mut t = std::mem::zeroed::<libc::tm>();
+        libc::gmtime_r(&secs, &mut t);
+        t
+    };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        t.tm_year + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec
+    )
+}
+
+/// All of it that has what is looked for, as a file.
+pub async fn log_file(
+    State(app): State<Arc<Shared>>,
+    Query(asked): Query<Asked>,
+) -> Result<Response, Failure> {
+    let mut text = String::from("begun,ended,key,from,action,object,server,detail,error\r\n");
+    let all = app.tasks.logged(asked.find.trim(), i64::MAX, KEPT)?;
+    for Entry {
+        task,
+        sender,
+        detail,
+    } in all
+    {
+        let fields = [
+            utc(task.begun),
+            task.ended.map(utc).unwrap_or_default(),
+            task.who,
+            sender.unwrap_or_default(),
+            task.what,
+            task.name,
+            task.server_name.unwrap_or_default(),
+            detail.unwrap_or_default(),
+            task.error.unwrap_or_default(),
+        ];
+        text.push_str(&fields.map(|f| field(&f)).join(","));
+        text.push_str("\r\n");
+    }
+    let about = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+        (
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"atrium-log.csv\"",
+        ),
+    ];
+    Ok((about, text).into_response())
+}
+
 fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| d.as_millis() as i64)
@@ -90,7 +213,7 @@ impl Tasks {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .with_context(opening)?;
         anyhow::ensure!(
-            version <= 1,
+            version <= 2,
             "{} was made by a newer Atrium",
             path.display()
         );
@@ -110,6 +233,17 @@ impl Tasks {
                    error TEXT
                  ) STRICT;
                  PRAGMA user_version = 1;",
+            )?;
+            change.commit()?;
+        }
+        if version <= 1 {
+            let change = db.transaction()?;
+            // `task` is 0 for what is in the log only.
+            change.execute_batch(
+                "ALTER TABLE task ADD COLUMN sender TEXT;
+                 ALTER TABLE task ADD COLUMN detail TEXT;
+                 ALTER TABLE task ADD COLUMN task INTEGER NOT NULL DEFAULT 1;
+                 PRAGMA user_version = 2;",
             )?;
             change.commit()?;
         }
@@ -151,9 +285,88 @@ impl Tasks {
                 ],
             )?;
             let id = db.last_insert_rowid();
-            db.execute("DELETE FROM task WHERE id <= ?", [id - KEPT])?;
+            db.execute(
+                "DELETE FROM task WHERE id <= (
+                   SELECT id FROM task ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                [KEPT],
+            )?;
             Ok(id)
         })
+    }
+
+    /// Where it was asked from, and what of it was asked.
+    fn came(&self, id: i64, from: IpAddr, detail: &str) {
+        self.write(|db| {
+            db.execute(
+                "UPDATE task SET sender = ?, detail = ? WHERE id = ?",
+                params![from.to_string(), detail, id],
+            )?;
+            Ok(0)
+        });
+    }
+
+    /// Put something in the log that is no task.
+    fn log(&self, who: &str, from: IpAddr, job: &Job, error: Option<&str>) {
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO task (begun, ended, who, what, server, vm, name, error, sender, task)
+                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+                params![
+                    now_ms(),
+                    who,
+                    job.what,
+                    job.server,
+                    job.vm,
+                    job.name,
+                    error,
+                    from.to_string()
+                ],
+            )?;
+            db.execute(
+                "DELETE FROM task WHERE task = 0 AND error IS NOT NULL AND id <= (
+                   SELECT id FROM task WHERE task = 0 AND error IS NOT NULL
+                   ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                [KEPT_REFUSED],
+            )?;
+            Ok(0)
+        });
+    }
+
+    /// Someone signed in, or out, or could not.
+    pub fn signed(&self, who: &str, from: IpAddr, what: &'static str, error: Option<&str>) {
+        let job = Job {
+            what,
+            server: None,
+            vm: None,
+            name: String::new(),
+        };
+        self.log(who, from, &job, error);
+    }
+
+    /// A change was asked with a key whose role does not allow it.
+    pub fn refused(&self, who: &str, from: IpAddr, method: &Method, path: &str, why: &str) {
+        if let Some(job) = job(method, path, b"") {
+            self.log(who, from, &job, Some(why));
+        }
+    }
+
+    /// Those with `find` in them, the newest first, that are older than `before`.
+    fn logged(&self, find: &str, before: i64, most: i64) -> Result<Vec<Entry>> {
+        let db = held(&self.db);
+        let mut all = db.prepare(
+            "SELECT id, begun, ended, who, what, server, server_name, vm, name, error, sender, detail
+             FROM task WHERE id < ?1 AND (?2 = '' OR instr(lower(concat_ws(char(10), who, what,
+               server_name, name, error, sender, detail)), lower(?2)) > 0)
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = all.query_map(params![before, find, most], |r| {
+            Ok(Entry {
+                task: Task::from(r)?,
+                sender: r.get(10)?,
+                detail: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn name(&self, id: i64, name: &str) {
@@ -207,23 +420,12 @@ impl Tasks {
         let db = held(&self.db);
         let mut all = db.prepare(
             "SELECT id, begun, ended, who, what, server, server_name, vm, name, error FROM task
-             ORDER BY id DESC",
+             WHERE task = 1 ORDER BY id DESC LIMIT ?",
         )?;
-        let rows = all.query_map([], |r| {
-            let id = r.get(0)?;
-            Ok(Task {
-                id,
-                doing: doing.get(&id).cloned(),
-                begun: r.get(1)?,
-                ended: r.get(2)?,
-                who: r.get(3)?,
-                what: r.get(4)?,
-                server: r.get(5)?,
-                server_name: r.get(6)?,
-                vm: r.get(7)?,
-                name: r.get(8)?,
-                error: r.get(9)?,
-            })
+        let rows = all.query_map([RECENT], |r| {
+            let mut task = Task::from(r)?;
+            task.doing = doing.get(&task.id).cloned();
+            Ok(task)
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -261,6 +463,18 @@ struct Said {
     force: bool,
     name: String,
     address: String,
+    role: String,
+    change: serde_json::Map<String, Value>,
+}
+
+/// What of a request the log says beside its name: never a value, which may be a password.
+fn detail(body: &[u8]) -> String {
+    let said: Said = serde_json::from_slice(body).unwrap_or_default();
+    let changed: Vec<String> = said.change.into_iter().map(|(what, _)| what).collect();
+    match said.role {
+        role if role.is_empty() => changed.join(", "),
+        role => role,
+    }
 }
 
 /// `None` for a request that changes nothing.
@@ -408,6 +622,7 @@ pub async fn record(
         .await
         .map_err(|e| Failure(StatusCode::PAYLOAD_TOO_LARGE, e.to_string()))?;
     let job = job(&parts.method, parts.uri.path(), &body);
+    let (from, detail) = (sender(&parts.extensions), detail(&body));
     let request = Request::from_parts(parts, Body::from(body));
     let Some(job) = job else {
         return Ok(next.run(request).await);
@@ -419,6 +634,7 @@ pub async fn record(
             .and_then(|id| app.servers.get(id).ok()?);
         let server_name = server.map(|s| s.name);
         let id = app.tasks.begin(&who, &job, server_name.as_deref());
+        app.tasks.came(id, from, &detail);
         let learn_name = async {
             if let Some(vm) = &job.vm
                 && let Ok(vms) = vms(&app, job.server.as_deref()).await
@@ -630,8 +846,10 @@ mod tests {
         tasks.name(open, "it's \"here\"");
         drop(tasks);
 
-        let list = Tasks::open(&path).unwrap().list().unwrap();
-        assert_eq!(list.len() as i64, KEPT);
+        let tasks = Tasks::open(&path).unwrap();
+        assert_eq!(tasks.logged("", i64::MAX, 999).unwrap().len() as i64, KEPT);
+        let list = tasks.list().unwrap();
+        assert_eq!(list.len() as i64, RECENT);
         assert_eq!(list[0].name, "it's \"here\"");
         assert!(list[0].ended.is_some());
         let ended = list[0].error.as_deref().unwrap();
@@ -641,11 +859,52 @@ mod tests {
     }
 
     #[test]
+    fn an_older_atriums_record_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atrium.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE task (id INTEGER PRIMARY KEY AUTOINCREMENT, begun INTEGER NOT NULL,
+               ended INTEGER, who TEXT NOT NULL, what TEXT NOT NULL, server TEXT,
+               server_name TEXT, vm TEXT, name TEXT NOT NULL, error TEXT) STRICT;
+             INSERT INTO task (begun, ended, who, what, name) VALUES (1, 2, 'me', 'Start', 'box');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let tasks = Tasks::open(&path).unwrap();
+            assert_eq!(tasks.list().unwrap()[0].name, "box");
+            assert_eq!(tasks.logged("", i64::MAX, 9).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn wrong_keys_do_not_push_the_rest_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
+        let here = IpAddr::from([127, 0, 0, 1]);
+        tasks.signed("me", here, "Sign in", None);
+        tasks.begin("me", &job_named("box"), None);
+        for _ in 0..KEPT + KEPT_REFUSED {
+            tasks.signed("", here, "Sign in", Some("no"));
+        }
+        tasks.begin("me", &job_named("another"), None);
+        let all = tasks.logged("", i64::MAX, KEPT).unwrap();
+        assert_eq!(all.len() as i64, KEPT_REFUSED + 3);
+        assert!(all.iter().any(|e| e.task.name == "box"));
+        assert_eq!(
+            tasks.logged("", all[4].task.id, 3).unwrap()[0].task.id,
+            all[5].task.id
+        );
+    }
+
+    #[test]
     fn a_newer_atriums_record_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("atrium.db");
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA user_version = 2").unwrap();
+        db.execute_batch("PRAGMA user_version = 3").unwrap();
         let why = Tasks::open(&path).err().unwrap().to_string();
         assert!(why.contains("newer"), "{why}");
     }

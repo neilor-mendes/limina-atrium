@@ -143,7 +143,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/storage` | the disk's size and room, and what each VM, its snapshots, its backups and the downloaded images take, in bytes |
 | `POST /api/vms/storage/forget-images` | delete the downloaded images |
 | `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
-| `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
+| `GET /api/tasks/{revision}` | the last 200 things asked, newest first; `null` if nothing changed since that revision |
+| `GET /api/log?find=…&before=…` | the log, newest first, 100 at a time: those older than the id `before` |
+| `GET /api/log.csv?find=…` | all of it as a file |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
@@ -244,6 +246,17 @@ every VM made from it: take out of it first what each should have of its own, as
 `/etc/machine-id`. Limina's own app still starts one, as it does not know that it is a template.
 
 Both are in `labels.toml`, beside the keys.
+
+## Log
+
+**Full Log**, at **Recent tasks**, has the last 20,000 things asked through this Atrium: when, with
+which key and from which address, what, to which VM, and what came of it. It also has who signed in and
+out, wrong keys, what a key's role did not allow, and what Atrium did by itself, as backups. Only an
+administrator reads it, and **Export CSV** saves what the search finds.
+
+Of a change of settings it has which ones, and never to what. It does not have what was typed in a
+console or done in Limina's own app. It is in `atrium.db`, beside the keys, which an older Atrium does
+not open any more once this one has.
 
 ## Snapshots
 

@@ -186,7 +186,7 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// Who sent a request. Only a test sends one from nowhere.
-fn sender(request: &axum::http::Extensions) -> IpAddr {
+pub fn sender(request: &axum::http::Extensions) -> IpAddr {
     let from = request.get::<ConnectInfo<SocketAddr>>();
     from.map_or(Ipv4Addr::LOCALHOST.into(), |c| c.0.ip())
 }
@@ -266,6 +266,8 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
+        .route("/api/log", get(tasks::log))
+        .route("/api/log.csv", get(tasks::log_file))
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
@@ -475,6 +477,8 @@ async fn need_key(
                 needed.name(),
                 role.name()
             );
+            let (method, path) = (request.method(), request.uri().path());
+            app.tasks.refused(&who.name, from, method, path, &why);
             return Err(Failure(StatusCode::FORBIDDEN, why));
         }
         request.extensions_mut().insert(who);
@@ -484,6 +488,7 @@ async fn need_key(
     }
     if with_key {
         app.tries.wrong(from, Instant::now());
+        app.tasks.signed("", from, "Sign in", Some(NO_KEY));
     }
     Err(Failure(StatusCode::UNAUTHORIZED, "a key is needed".into()))
 }
@@ -492,6 +497,8 @@ async fn need_key(
 struct SignIn {
     key: String,
 }
+
+const NO_KEY: &str = "That is not a key of this server.";
 
 async fn sign_in(
     State(app): State<App>,
@@ -505,12 +512,11 @@ async fn sign_in(
     }
     let Some(key) = app.keys.find(body.key.trim())? else {
         app.tries.wrong(from, Instant::now());
-        return Err(Failure(
-            StatusCode::UNAUTHORIZED,
-            "That is not a key of this server.".into(),
-        ));
+        app.tasks.signed("", from, "Sign in", Some(NO_KEY));
+        return Err(Failure(StatusCode::UNAUTHORIZED, NO_KEY.into()));
     };
     app.tries.right(from);
+    app.tasks.signed(&key.name, from, "Sign in", None);
     let token = keys::random_token()?;
     let now = Instant::now();
     let mut sessions = app.sessions();
@@ -524,8 +530,12 @@ async fn sign_in(
 async fn sign_out(
     State(app): State<App>,
     Extension(door): Extension<Arc<Door>>,
+    from: axum::http::Extensions,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    if let Ok(Some(who)) = app.who(&headers) {
+        app.tasks.signed(&who.name, sender(&from), "Sign out", None);
+    }
     if let Some(token) = cookie(&headers) {
         app.sessions().remove(&keys::hash(token));
     }
@@ -922,6 +932,8 @@ mod tests {
             ("POST", "/api/vms/no/delete", Role::Administrator),
             ("POST", "/api/vms/no/settings", Role::Administrator),
             ("GET", "/api/keys", Role::Administrator),
+            ("GET", "/api/log", Role::Administrator),
+            ("GET", "/api/log.csv", Role::Administrator),
             ("POST", "/api/keys", Role::Administrator),
             ("POST", "/api/keys/role", Role::Administrator),
             ("POST", "/api/keys/revoke", Role::Administrator),
@@ -1054,6 +1066,71 @@ mod tests {
         tasks::start_chosen(site.app.clone()).await;
         let (_, _, body) = send(&site, "GET", "/api/vms", &auth, "").await;
         assert!(!body.contains("running"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_log_has_who_came_in_and_what_was_refused() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let key = format!(r#"{{"key":"{}"}}"#, site.key);
+        send(&site, "POST", "/api/session", &[], &key).await;
+        send(&site, "POST", "/api/session", &[], r#"{"key":"atrium_no"}"#).await;
+        let made = r#"{"name":"=tv","role":"viewer"}"#;
+        let (_, _, made) = send(&site, "POST", "/api/keys", &auth, made).await;
+        let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+        let tv = format!("Bearer {}", made["key"].as_str().unwrap());
+        let tv = [("authorization", tv.as_str())];
+        assert_eq!(
+            send(&site, "POST", "/api/vms/u/start", &tv, "").await.0,
+            403
+        );
+        let secret = r#"{"name":"x","installer":{"cloud":{"password":"hunter2"}}}"#;
+        send(&site, "POST", "/api/vms/new", &auth, secret).await;
+
+        let (_, _, log) = send(&site, "GET", "/api/log", &auth, "").await;
+        let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+        let said: Vec<String> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let failed = if t["error"].is_null() { "" } else { " failed" };
+                format!(
+                    "{} {}{failed}",
+                    t["who"].as_str().unwrap(),
+                    t["what"].as_str().unwrap()
+                )
+            })
+            .collect();
+        let first = &said[said.len() - 4..];
+        assert!(
+            first[3].ends_with("Sign in") && first[2] == " Sign in failed",
+            "{said:?}"
+        );
+        assert!(
+            first[1].ends_with("Create key") && first[0] == "=tv Start failed",
+            "{said:?}"
+        );
+        assert!(log["more"] == false && !log.to_string().contains("hunter2"));
+        // What is no task is not among the recent ones.
+        let recent = tasks(&site).await;
+        assert!(
+            recent
+                .iter()
+                .all(|t| t["what"] != "Sign in" && t["who"] != "=tv")
+        );
+
+        let (_, _, found) = send(&site, "GET", "/api/log?find=VIEWER", &auth, "").await;
+        assert!(
+            found.contains("Create key") && !found.contains("Create VM"),
+            "{found}"
+        );
+        let (_, _, csv) = send(&site, "GET", "/api/log.csv", &auth, "").await;
+        assert!(
+            csv.lines().count() == said.len() + 1 && csv.contains(r#""'=tv""#),
+            "{csv}"
+        );
     }
 
     #[tokio::test]
