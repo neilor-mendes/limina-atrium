@@ -41,6 +41,14 @@ pub fn library_dir() -> PathBuf {
     configured_library(&config).unwrap_or_else(|| app_support_dir().join("VMs"))
 }
 
+/// Where limina keeps what the user agreed to, by VM: with a library that is its own.
+pub fn approvals() -> PathBuf {
+    match std::env::var_os("LIMINA_VM_LIBRARY") {
+        Some(library) => PathBuf::from(library).join(".approvals.toml"),
+        None => app_support_dir().join("approvals.toml"),
+    }
+}
+
 fn configured_library(config: &Path) -> Option<PathBuf> {
     let table: toml::Table = std::fs::read_to_string(config).ok()?.parse().ok()?;
     let path = PathBuf::from(table.get("library")?.get("path")?.as_str()?);

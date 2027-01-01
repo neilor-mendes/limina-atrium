@@ -530,18 +530,21 @@ pub async fn pass(State(app): State<Arc<Shared>>, request: Request) -> Result<Re
 
 /// The VMs of another server, as it tells them.
 pub async fn vms(app: &Arc<Shared>, id: &str) -> Result<Vec<serde_json::Value>> {
+    let mut listing = get(app, id, "/api/vms").await?;
+    Ok(serde_json::from_value(listing["vms"].take())?)
+}
+
+/// What another server answers for `path`.
+pub async fn get(app: &Arc<Shared>, id: &str, path: &str) -> Result<serde_json::Value> {
     let server = app.servers.get(id)?.context("there is no such server")?;
     let reading = app.clone();
     let key = tokio::task::spawn_blocking(move || reading.servers.key(&server.id)).await??;
     let mut there = connect(&server.address, Some(&server.fingerprint)).await?;
     let (method, none) = (Method::GET, HeaderMap::new());
-    let answer = there
-        .ask(method, "/api/vms", &key, none, Bytes::new())
-        .await?;
+    let answer = there.ask(method, path, &key, none, Bytes::new()).await?;
     ensure!(answer.status().is_success(), "{}", answer.status());
     let body = collect(answer.into_body()).await?;
-    let mut listing: serde_json::Value = serde_json::from_slice(&body)?;
-    Ok(serde_json::from_value(listing["vms"].take())?)
+    Ok(serde_json::from_slice(&body)?)
 }
 
 /// Carry a console between the two, for as long as the browser is signed in here and the server
@@ -712,6 +715,10 @@ mod tests {
             .ask("POST", &format!("{vms}/u/stop"), r#"{"force":true}"#)
             .await;
         assert_eq!(status, 200);
+        let path = format!("{vms}/u/clone");
+        let (status, body) = here.ask("POST", &path, r#"{"name":"two"}"#).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(here.ask("GET", &path, "").await, (200, body));
         assert!(
             !here.dir.path().join("calls").exists(),
             "ours was left alone"
@@ -743,6 +750,7 @@ mod tests {
                 format!(r#""Add server" null {address}"#),
                 r#""Start" "there" "vm""#.into(),
                 r#""Force stop" "there" "vm""#.into(),
+                r#""Clone" "there" "vm → two""#.into(),
                 r#""Remove server" "there" """#.into(),
             ]
         );

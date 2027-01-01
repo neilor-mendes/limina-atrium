@@ -37,7 +37,7 @@ const FIRMWARE: &str = "atrium-efi.fd";
 const TPM: &str = "tpm.state";
 
 #[derive(Deserialize)]
-struct Definition {
+pub struct Definition {
     config_version: i64,
     identity: Identity,
     hardware: Hardware,
@@ -611,7 +611,7 @@ fn copy_firmware(bundle: &Path, firmware: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn definition(bundle: &Path) -> Result<(String, Definition)> {
+pub fn definition(bundle: &Path) -> Result<(String, Definition)> {
     let text = std::fs::read_to_string(bundle.join("vm.toml")).context("reading vm.toml")?;
     let def = parse(&text)?;
     Ok((text, def))
@@ -669,14 +669,14 @@ fn flock(file: &File, how: libc::c_int) -> std::io::Result<bool> {
     }
 }
 
-fn section<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLike> {
+pub fn section<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut dyn TableLike> {
     doc.get_mut(key)
         .and_then(Item::as_table_like_mut)
         .with_context(|| format!("vm.toml has no [{key}]"))
 }
 
 /// The entries of `key` as `[[key]]` sections, however they are written now.
-fn entries<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOfTables> {
+pub fn entries<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOfTables> {
     let item = doc.entry(key).or_insert(Item::None);
     *item = match std::mem::take(item) {
         Item::None => Item::ArrayOfTables(ArrayOfTables::new()),
@@ -885,7 +885,7 @@ fn set_network(doc: &mut DocumentMut, def: &Definition, net: &Net) -> Result<()>
 }
 
 /// The MAC limina gives a VM: made from its id, so it is the same each time.
-fn mac_for(uuid: &str) -> String {
+pub fn mac_for(uuid: &str) -> String {
     let hash = uuid.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
@@ -1015,7 +1015,7 @@ fn set_drives(
     Ok(plan)
 }
 
-fn text_of(path: &Path) -> Result<&str> {
+pub fn text_of(path: &Path) -> Result<&str> {
     path.to_str()
         .context("vm.toml cannot name a path that is not UTF-8")
 }
@@ -1037,7 +1037,7 @@ fn put_or_remove(table: &mut dyn TableLike, key: &str, text: &str) {
 }
 
 /// Set `key`, keeping the comment beside it.
-fn put(table: &mut dyn TableLike, key: &str, mut new: Item) {
+pub fn put(table: &mut dyn TableLike, key: &str, mut new: Item) {
     if let Some(old) = table.get(key).and_then(Item::as_value) {
         let decor = old.decor().clone();
         if let Some(new) = new.as_value_mut() {
@@ -1080,14 +1080,14 @@ fn view(bundle: &Path, disk: &Disk) -> DiskView {
 
 /// What the start of a qcow2 image says. Only ever shown or refused by: a guest can write one on
 /// a raw disk of its own.
-struct Qcow2 {
+pub struct Qcow2 {
     size: u64,
     /// It is based on another file, or keeps its data in one.
-    needs_another: bool,
+    pub needs_another: bool,
 }
 
 impl Qcow2 {
-    fn of(path: &Path) -> Option<Self> {
+    pub fn of(path: &Path) -> Option<Self> {
         let mut head = [0u8; 80];
         File::open(path).ok()?.read_exact(&mut head).ok()?;
         let u64_at = |at: usize| u64::from_be_bytes(head[at..at + 8].try_into().expect("eight"));

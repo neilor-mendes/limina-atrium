@@ -253,6 +253,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "stop" if said.force => "Force stop",
                 "stop" => "Shut down",
                 "suspend" => "Suspend",
+                "clone" => "Clone",
                 "delete" => "Move to Trash",
                 "settings" => "Change settings",
                 _ => return None,
@@ -261,7 +262,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         }
         _ => return None,
     };
-    let name = if vm.is_none() {
+    let name = if vm.is_none() || what == "Clone" {
         said.name
     } else {
         String::new()
@@ -323,7 +324,10 @@ pub async fn record(
                 && let Ok(vms) = vms(&app, job.server.as_deref()).await
                 && let Some(name) = with_id(&vms, vm).and_then(|vm| vm["name"].as_str())
             {
-                app.tasks.name(id, name);
+                match job.what {
+                    "Clone" => app.tasks.name(id, &format!("{name} → {}", job.name)),
+                    _ => app.tasks.name(id, name),
+                }
             }
         };
         let response = if job.what == "Move to Trash" {
@@ -343,6 +347,23 @@ pub async fn record(
         }
         match job {
             Job {
+                what: "Clone",
+                server,
+                vm: Some(vm),
+                ..
+            } => {
+                let error = tokio::time::timeout(LOOK, follow_clone(&app, server.as_deref(), &vm));
+                // Most are over by now, and are then told so at once.
+                if let Ok(error) = error.await {
+                    app.tasks.end(id, error.as_deref());
+                } else {
+                    tokio::spawn(async move {
+                        let error = follow_clone(&app, server.as_deref(), &vm).await;
+                        app.tasks.end(id, error.as_deref());
+                    });
+                }
+            }
+            Job {
                 what: what @ ("Shut down" | "Suspend"),
                 server,
                 vm: Some(vm),
@@ -361,6 +382,33 @@ pub async fn record(
         let kind = [(header::CONTENT_TYPE, "text/plain")];
         (StatusCode::INTERNAL_SERVER_ERROR, kind, e.to_string()).into_response()
     }))
+}
+
+/// Wait for a clone of the VM to be made, however long it takes, and answer why it was not.
+async fn follow_clone(app: &Arc<Shared>, server: Option<&str>, id: &str) -> Option<String> {
+    let mut heard = Instant::now();
+    loop {
+        let now = match server {
+            Some(server) => servers::get(app, server, &format!("/api/vms/{id}/clone")).await,
+            None => app
+                .control
+                .cloning(id)
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|c| Ok(serde_json::to_value(c)?)),
+        };
+        if let Ok(now) = now {
+            heard = Instant::now();
+            if let Some(why) = now["error"].as_str() {
+                return Some(why.to_string());
+            }
+            if now["id"].is_string() {
+                return None;
+            }
+        } else if heard.elapsed() > LONGEST {
+            return Some("The server stopped telling how it was going.".into());
+        }
+        tokio::time::sleep(LOOK).await;
+    }
 }
 
 /// Wait for the guest to have shut down, or to be suspended, and answer why it was not.

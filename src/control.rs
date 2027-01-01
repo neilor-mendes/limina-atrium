@@ -12,7 +12,7 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
+use crate::clone;
 use crate::limina::{self, State, Vm};
 use crate::mac::Mac;
 use crate::settings::{self, Change, Drive, SerialConsole, Settings};
@@ -31,6 +32,8 @@ const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
+/// How long a clone may take to be over before it is answered as under way.
+const CLONE_WAIT: Duration = Duration::from_secs(5);
 /// How much of what the command printed goes into an error.
 const TAIL_LINES: usize = 12;
 
@@ -74,6 +77,35 @@ pub struct Control {
     asked: Mutex<HashMap<String, i32>>,
     /// Held while a definition is changed: it is read, compared and replaced.
     editing: Mutex<()>,
+    /// The last clone of each VM since Atrium started.
+    clones: Arc<Mutex<HashMap<String, Cloning>>>,
+}
+
+/// A clone to make.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clone {
+    name: String,
+    /// Whether it has the same CD-ROMs.
+    #[serde(default)]
+    cdroms: bool,
+    /// The server it goes to, by its id here. `None` is the one the VM is on, and is all there is
+    /// yet.
+    to: Option<String>,
+}
+
+/// How a clone is going: under way, until it has an id or an error.
+#[derive(Debug, Clone, Serialize)]
+pub struct Cloning {
+    pub name: String,
+    pub id: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Cloning {
+    fn is_over(&self) -> bool {
+        self.id.is_some() || self.error.is_some()
+    }
 }
 
 /// A VM to make, with a blank disk.
@@ -127,6 +159,7 @@ impl Control {
             trash,
             asked: Mutex::default(),
             editing: Mutex::default(),
+            clones: Arc::default(),
         }
     }
 
@@ -243,12 +276,117 @@ impl Control {
         settings::change(path, &now.revision, change, self.firmware().as_deref())
     }
 
+    /// Make another VM like this one, with a copy of its disks. It answers once that is over, or is
+    /// taking long and goes on by itself: see [`Control::cloning`].
+    pub fn clone_vm(&self, id: &str, asked: Clone) -> Result<Cloning, Refusal> {
+        if asked.to.is_some() {
+            return Err(Refusal::Conflict(
+                "Cloning to another server is not possible yet.".into(),
+            ));
+        }
+        let name = asked.name.trim().to_string();
+        ensure_name(&name)?;
+        let alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let to = self.library().join(format!("{name}.liminavm"));
+        if to.exists() {
+            return Err(Refusal::Conflict(format!(
+                "There is already a VM in a folder named {name}."
+            )));
+        }
+        // Held until the copy is made, so the disks do not change under it.
+        let Some(stopped) = settings::hold_stopped(&vm.path)? else {
+            return Err(Refusal::Conflict(format!(
+                "{} is running. Stop it before cloning it.",
+                vm.name
+            )));
+        };
+        if limina::has_session(&vm.path) {
+            return Err(Refusal::Conflict(format!(
+                "{} is suspended, and its disks are as its session left them. Resume it and shut \
+                 it down first.",
+                vm.name
+            )));
+        }
+        let approvals = match &self.library {
+            Some(library) => library.join(".approvals.toml"),
+            None => limina::approvals(),
+        };
+        let Some(agreed) = clone::Agreed::for_vm(&approvals, id)? else {
+            return Err(Refusal::Conflict(format!(
+                "Nobody agreed on the Mac yet to run {}. Start it there first.",
+                vm.name
+            )));
+        };
+        let plan = clone::plan(&vm.path, asked.cdroms, agreed)?;
+        // Not a name limina or Atrium takes for a VM's.
+        let making = tempfile::Builder::new()
+            .prefix(".clone-")
+            .tempdir_in(self.library())
+            .context("making the clone's folder")?;
+        let mut command = Command::new(&self.limina);
+        command.arg("create").arg("--dir").arg(making.path());
+        command.args(["--no-window", "--", &name]);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, START_WAIT, || false)?;
+        let empty = making.path().join(format!("{name}.liminavm"));
+        let cloning = Cloning {
+            name,
+            id: None,
+            error: None,
+        };
+        held(&self.clones).insert(id.to_string(), cloning);
+        drop(alone);
+
+        let (clones, of) = (self.clones.clone(), id.to_string());
+        let copying = std::thread::spawn(move || {
+            let made = plan.make(&empty, &to);
+            // What is left of one that failed.
+            drop(making);
+            drop(stopped);
+            if let Some(cloning) = held(&clones).get_mut(&of) {
+                match made {
+                    Ok(()) => cloning.id = Some(limina::read(&to).id.unwrap_or_default()),
+                    Err(e) => cloning.error = Some(format!("{e:#}")),
+                }
+            }
+        });
+        let until = Instant::now() + CLONE_WAIT;
+        while !copying.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let now = self.cloning(id)?;
+        match now.error {
+            Some(why) => Err(Refusal::Failed(anyhow::Error::msg(why))),
+            None => Ok(now),
+        }
+    }
+
+    /// How the last clone of a VM is going, or went.
+    pub fn cloning(&self, id: &str) -> Result<Cloning, Refusal> {
+        held(&self.clones).get(id).cloned().ok_or(Refusal::Unknown)
+    }
+
+    fn ensure_not_cloned(&self, vm: &Vm) -> Result<(), Refusal> {
+        let clones = held(&self.clones);
+        let last = vm.id.as_ref().and_then(|id| clones.get(id));
+        match last {
+            Some(c) if !c.is_over() => Err(Refusal::Conflict(format!(
+                "{} is being cloned. Wait until that is over.",
+                vm.name
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// Move a stopped VM to the Trash, with the disks in its folder.
     pub fn delete(&self, id: &str) -> Result<(), Refusal> {
         // Neither a start nor a change of it is under way, then.
         let mut asked = self.asked();
         let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
         let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
         let Some(_stopped) = settings::hold_stopped(&vm.path)? else {
             return Err(Refusal::Conflict(format!(
                 "{} is running. Stop it before deleting it.",
@@ -286,7 +424,9 @@ impl Control {
     /// Save a change to a VM's definition and drives, and answer it as it is after.
     pub fn change(&self, id: &str, revision: &str, change: Change) -> Result<Settings, Refusal> {
         let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
-        let path = self.find(id)?.path;
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let path = vm.path;
         settings::change(&path, revision, change, self.firmware().as_deref())?;
         Ok(settings::read(&path)?)
     }
@@ -308,6 +448,7 @@ impl Control {
         if vm.pid.is_some() {
             return Err(Refusal::Conflict(format!("{} is already up", vm.name)));
         }
+        self.ensure_not_cloned(&vm)?;
         asked.remove(id);
         settings::refresh_firmware(&vm.path, self.firmware().as_deref())?;
         let logs = vm.path.join("logs");
@@ -405,6 +546,10 @@ impl Control {
         })?;
         Ok(limina::read(&vm.path))
     }
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// The name is the folder's too.
@@ -534,6 +679,8 @@ if ($verb eq 'create') {
         let limina = library.join("fake-limina");
         std::fs::write(&limina, FAKE).unwrap();
         std::fs::set_permissions(&limina, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agreed = "[machines.u]\n[machines.new-two]\n";
+        std::fs::write(library.join(".approvals.toml"), agreed).unwrap();
         let mut control = Control::new(limina, Some(library.to_path_buf()), None);
         control.trash = |path| Ok(std::fs::rename(path, path.with_extension("trashed"))?);
         control
@@ -634,6 +781,53 @@ if ($verb eq 'create') {
         control.start("u").unwrap();
         control.stop("u", false).unwrap();
         control.stop("u", true).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_vm_is_cloned_and_left_alone_meanwhile() {
+        let lib = tempfile::tempdir().unwrap();
+        let vm = bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let clone = |json: &str| control.clone_vm("u", serde_json::from_str(json).unwrap());
+        let refused = |r: Result<Cloning, Refusal>, why: &str| match r {
+            Err(Refusal::Conflict(e)) => assert!(e.contains(why), "{e}"),
+            other => panic!("{other:?}"),
+        };
+        control.start("u").unwrap();
+        refused(clone(r#"{"name":"two"}"#), "is running");
+        control.stop("u", true).unwrap();
+        std::fs::write(vm.join("run/snapshot.bin"), "").unwrap();
+        refused(clone(r#"{"name":"two"}"#), "is suspended");
+        std::fs::remove_file(vm.join("run/snapshot.bin")).unwrap();
+        refused(clone(r#"{"name":"two","to":"mini"}"#), "not possible yet");
+        refused(clone(r#"{"name":"vm"}"#), "already a VM");
+        assert!(clone(r#"{"name":"../two"}"#).is_err());
+
+        let id = clone(r#"{"name":" two "}"#).unwrap().id.unwrap();
+        let two = control.find(&id).unwrap();
+        assert_eq!((two.name.as_str(), two.state), ("two", State::Stopped));
+        assert_eq!(control.list().unwrap().len(), 2);
+        control.start(&id).unwrap();
+        control.stop(&id, true).unwrap();
+
+        // One nobody agreed to start does not become one that starts.
+        bundle(lib.path(), "foreign", "f");
+        let foreign = control.clone_vm("f", serde_json::from_str(r#"{"name":"x"}"#).unwrap());
+        refused(foreign, "Nobody agreed");
+        let hidden = |e: std::io::Result<std::fs::DirEntry>| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".clone-")
+        };
+        assert!(!std::fs::read_dir(lib.path()).unwrap().any(hidden));
+
+        // While one is being made nothing else is done to the VM it is of.
+        held(&control.clones).get_mut("u").unwrap().id = None;
+        refused(clone(r#"{"name":"three"}"#), "being cloned");
+        let revision = control.settings("u").unwrap().revision;
+        assert!(control.change("u", &revision, Change::default()).is_err());
+        assert!(control.start("u").is_err() && control.delete("u").is_err());
     }
 
     #[test]

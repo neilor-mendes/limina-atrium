@@ -83,6 +83,8 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms` | the server's name, and its VMs with their state |
 | `GET /api/vms/new` | what a new VM can have: the ISOs offered, and the Mac's size |
 | `POST /api/vms/new` | make a VM; answers it, stopped |
+| `POST /api/vms/{id}/clone` | body `{"name": "two", "cdroms": false}` makes another like it; answers once it is made, with its `id`, or after 5 s without one |
+| `GET /api/vms/{id}/clone` | how its last clone is going: made once there is an `id`, failed if there is an `error` |
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
@@ -146,6 +148,15 @@ atrium serve --images ~/ISOs
 
 The ISOs in it are offered by name, and limina does not ask about a VM made with one: whoever holds
 a key may use everything in that folder, so keep only installers there.
+
+**Clone…**, in Actions, makes another VM like a stopped one. It has a copy of every disk the VM writes
+to, those outside its folder too; on the library's own volume that is instant and takes no room until
+either VM writes. Its id, MAC address and pinned SSH port are made anew, and passkeys are not copied.
+Its TPM is, since an encrypted guest may not start without it: reset it in Hardware if it need not be.
+limina lets a clone start as it does any VM made on the Mac, so one nobody has agreed to start there is
+not cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and read-only disks, it uses where it is, and limina asks on the
+Mac before its first start with that. A clone on another server is not possible yet; the `to` of the
+request is for it.
 
 **Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
 the Trash on the Mac. Disk images elsewhere are not touched.
@@ -239,6 +250,7 @@ not reach the guest.
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
   ones, the certificate, and the HTTP side.
+- `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.

@@ -356,7 +356,7 @@ function openMenu(at) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(idle && canClone(vm) ? [line(), item("Clone…", () => openCloning(site, vm))] : []), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const by = at.getBoundingClientRect();
   menu.style.left = `${Math.max(8, by.right - menu.offsetWidth)}px`;
@@ -509,6 +509,56 @@ $("making-form").onsubmit = async (event) => {
     $("making-error").textContent = why(e);
   } finally {
     $("making-go").disabled = false;
+  }
+};
+
+// The Clone dialog: the site and the VM it is about.
+let cloned = null;
+
+async function openCloning(site, vm) {
+  const mine = (cloned = [site, vm]);
+  $("cloning-form").reset();
+  $("cloning-error").textContent = "";
+  $("cloning-go").disabled = false;
+  $("cloning-title").textContent = `Clone ${vm.name}`;
+  const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
+  let name = `${vm.name}-clone`;
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${vm.name}-clone-${n}`;
+  $("clone-name").value = name;
+  // The others are where it is to go once Atrium can send a VM there.
+  $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {
+    const one = new Option(s === site ? s.name : `${s.name} (not possible yet)`, s.id);
+    one.disabled = s !== site;
+    return one;
+  }));
+  $("clone-with-cdroms").hidden = true;
+  $("cloning").showModal();
+  $("clone-name").select();
+  const settings = await call("GET", site.path(vm.id, "settings")).catch(() => null);
+  if (cloned === mine) $("clone-with-cdroms").hidden = !settings?.cdroms.length;
+}
+$("cloning-cancel").onclick = () => $("cloning").close();
+$("cloning").addEventListener("close", () => (cloned = null));
+
+$("cloning-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const mine = cloned;
+  const [site, vm] = mine;
+  $("cloning-error").textContent = "";
+  $("cloning-go").disabled = true;
+  setTimeout(lookTasks, 150);
+  try {
+    const made = await call("POST", site.path(vm.id, "clone"), { name: $("clone-name").value, cdroms: $("clone-cdroms").checked });
+    await site.refresh();
+    if (cloned !== mine) return;
+    $("cloning").close();
+    // One that takes long is in Recent tasks until it is there.
+    if (made.id) location.hash = pageOf(site, { id: made.id });
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    if (cloned === mine) $("cloning-error").textContent = why(e);
+  } finally {
+    if (cloned === mine) $("cloning-go").disabled = false;
   }
 };
 

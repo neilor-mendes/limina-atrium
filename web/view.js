@@ -98,6 +98,7 @@ function doing(site, vm) {
   const state = vm.problem ? "error" : vm.state;
   return [state, ...STATES[state]];
 }
+const canClone = (vm) => vm.id && vm.state === "stopped";
 const canSuspend = (vm) => vm.id && vm.state === "running";
 const isUp = (vm) => !vm.problem && vm.state !== "stopped" && vm.state !== "suspended";
 const canStart = (vm) => vm.id && !vm.problem && !isUp(vm);

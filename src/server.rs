@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::console::{self, Levers};
-use crate::control::{Control, Means, New, Refusal};
+use crate::control::{Clone as ToClone, Cloning, Control, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
 use crate::screen;
@@ -203,6 +203,7 @@ pub fn router(app: App, door: Door) -> Router {
     let guarded = Router::new()
         .route("/api/vms", get(vms))
         .route("/api/vms/new", get(means).post(create))
+        .route("/api/vms/{id}/clone", get(cloning).post(clone))
         .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
@@ -461,6 +462,20 @@ async fn means(State(app): State<App>) -> Result<Json<Means>, Failure> {
 
 async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Json<Vm>, Failure> {
     blocking(app, move |c| c.create(new)).await.map(Json)
+}
+
+async fn clone(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(asked): Json<ToClone>,
+) -> Result<Json<Cloning>, Failure> {
+    blocking(app, move |c| c.clone_vm(&id, asked))
+        .await
+        .map(Json)
+}
+
+async fn cloning(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Cloning>, Failure> {
+    blocking(app, move |c| c.cloning(&id)).await.map(Json)
 }
 
 async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode, Failure> {

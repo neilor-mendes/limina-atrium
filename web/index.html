@@ -76,6 +76,31 @@
     </div>
   </form>
 </dialog>
+<dialog id="cloning" class="dialog max-w-md" aria-labelledby="cloning-title">
+  <h2 id="cloning-title" class="text-heading wrap-anywhere"></h2>
+  <form id="cloning-form" class="form mt-2 grid gap-3">
+    <p class="text-muted">The clone has a copy of every disk the VM writes to, and a network address of its own. Passkeys stay with the original.</p>
+    <div class="grid gap-1">
+      <label class="label" for="clone-name">Name</label>
+      <input class="field" id="clone-name" maxlength="100" required autocomplete="off">
+    </div>
+    <div class="grid gap-1">
+      <label class="label" for="clone-server">Server</label>
+      <select class="field" id="clone-server"></select>
+    </div>
+    <div id="clone-with-cdroms" class="grid grid-cols-[auto_1fr] items-center gap-x-2" hidden>
+      <input id="clone-cdroms" class="check" type="checkbox" aria-describedby="clone-hint-cdroms">
+      <label for="clone-cdroms" class="label">Attach the same CD-ROMs</label>
+      <p id="clone-hint-cdroms" class="hint col-start-2">Limina asks on that Mac before the clone first starts with them.</p>
+    </div>
+    <p class="hint">Inside, the guest is the same: change its host name and SSH host keys if both are to be on one network.</p>
+    <p id="cloning-error" class="problem" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="cloning-cancel" class="btn">Cancel</button>
+      <button id="cloning-go" class="btn btn-primary">Clone</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="making" class="dialog max-w-3xl p-0" aria-labelledby="making-title">
   <form id="making-form" class="form grid sm:grid-cols-[13rem_minmax(0,1fr)]" novalidate>
     <div class="border-line bg-head p-4 max-sm:border-b sm:border-r">

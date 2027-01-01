@@ -203,7 +203,7 @@ fn memory() -> Option<u64> {
     (rc == 0).then_some(bytes)
 }
 
-fn free_space(path: &Path) -> Option<u64> {
+pub fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `path` is NUL-terminated, and `st` is read only after a call that filled it.
