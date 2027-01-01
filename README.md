@@ -153,13 +153,13 @@ a key may use everything in that folder, so keep only installers there.
 
 **Clone…**, in Actions or with the right button on a VM, makes another VM like a stopped one. It has
 a copy of every disk the VM writes to, those outside its folder too; on the library's own volume
-that is instant and takes no room until either VM writes. Its id, MAC address and pinned SSH port
-are made anew, and passkeys are not copied. Its TPM is, since an encrypted guest may not start
-without it: reset it in Hardware if it need not be. limina lets a clone start as it does any VM made
-on the Mac, so one nobody has agreed to start there is not cloned, nor a disk outside its folder
-nobody agreed to. What it only reads, as shared folders and read-only disks, it uses where it is,
-and limina asks on the Mac before its first start with that. A clone on another server is not
-possible yet; the `to` of the request is for it.
+that is instant and takes no room until either VM writes. Its id and MAC address are made anew, a VM
+with a pinned SSH port gives its clone the next free one, and passkeys are not copied. Its TPM is,
+since an encrypted guest may not start without it: reset it in Hardware if it need not be. limina
+lets a clone start as it does any VM made on the Mac, so one nobody has agreed to start there is not
+cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
+read-only disks, it uses where it is, and limina asks on the Mac before its first start with that. A
+clone on another server is not possible yet; the `to` of the request is for it.
 
 **Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
 the Trash on the Mac. Disk images elsewhere are not touched.

@@ -129,8 +129,9 @@ pub fn plan(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
     Ok(plan)
 }
 
-/// The definition for a VM limina has just made, which gave it its identity.
-fn with_identity(mut doc: DocumentMut, made: &DocumentMut) -> Result<String> {
+/// The definition for a VM limina has just made, which gave it its identity. `ssh_port` is its own,
+/// 0 for any that is free.
+fn with_identity(mut doc: DocumentMut, made: &DocumentMut, ssh_port: u16) -> Result<String> {
     let of = |key: &str| made.get("identity").and_then(|i| i.get(key)?.as_str());
     let id = of("uuid").context("limina gave it no id")?;
     let identity = settings::section(&mut doc, "identity")?;
@@ -146,11 +147,12 @@ fn with_identity(mut doc: DocumentMut, made: &DocumentMut) -> Result<String> {
         0 => settings::mac_for(id),
         n => settings::mac_for(&format!("{id}/{n}")),
     });
+    let mut ports = std::iter::once(ssh_port).chain(std::iter::repeat(0));
     let mut anew = |network: &mut dyn TableLike| {
         settings::put(network, "mac", value(macs.next().expect("no end to them")));
-        // One pinned is the other's, and only one of the two could have it.
+        let port = ports.next().expect("no end to them");
         if network.contains_key("ssh_port") {
-            settings::put(network, "ssh_port", value(0));
+            settings::put(network, "ssh_port", value(i64::from(port)));
         }
     };
     if doc.contains_key("network") {
@@ -226,7 +228,7 @@ impl Plan {
 
     /// Make the clone at `to`, which is not there yet, out of the empty VM limina made in `bundle`
     /// for it on the same volume. It is there whole or not at all.
-    pub fn make(self, bundle: &Path, to: &Path) -> Result<()> {
+    pub fn make(self, bundle: &Path, to: &Path, ssh_port: u16) -> Result<()> {
         let library = to.parent().context("no library to make it in")?;
         // On one volume the copies share their blocks until either is written to.
         let volume = std::fs::metadata(library)?.dev();
@@ -250,7 +252,7 @@ impl Plan {
         }
         let at = bundle.join("vm.toml");
         let made: DocumentMut = std::fs::read_to_string(&at)?.parse()?;
-        std::fs::write(&at, with_identity(self.definition, &made)?)?;
+        std::fs::write(&at, with_identity(self.definition, &made, ssh_port)?)?;
         ensure!(!to.exists(), "{} was made meanwhile.", to.display());
         std::fs::rename(bundle, to).context("putting it in the library")
     }
@@ -364,7 +366,7 @@ path = "OUT/folder"
         let before = std::fs::read_to_string(old.join("vm.toml")).unwrap();
         let new = library.path().join("new.liminavm");
         let made = plan(&old, true, agreed(&outside)).unwrap();
-        made.make(&empty(library.path()), &new).unwrap();
+        made.make(&empty(library.path()), &new, 2224).unwrap();
 
         let text = std::fs::read_to_string(new.join("vm.toml")).unwrap();
         let doc: toml::Table = text.parse().unwrap();
@@ -381,7 +383,7 @@ path = "OUT/folder"
         );
         assert_ne!(doc["network"][0]["mac"], doc["network"][1]["mac"]);
         assert!(!text.contains("02:00:00:00:00:0"), "{text}");
-        assert_eq!(doc["network"][0]["ssh_port"].as_integer(), Some(0));
+        assert_eq!(doc["network"][0]["ssh_port"].as_integer(), Some(2224));
 
         // What it writes to is its own; what it only reads may be where it was.
         let out = |name: &str| outside.join(name).to_str().unwrap().to_string();
@@ -443,7 +445,7 @@ path = "OUT/folder"
 
         let made = plan().unwrap();
         std::fs::remove_file(outside.join("root.raw")).unwrap();
-        assert!(made.make(&empty(library.path()), &new).is_err() && !new.exists());
+        assert!(made.make(&empty(library.path()), &new, 2224).is_err() && !new.exists());
         assert!(why(plan()).contains("is not there"));
 
         // One based on another file would still use the original's.
@@ -457,7 +459,12 @@ path = "OUT/folder"
         // Nor does one take the place of a VM.
         std::fs::write(outside.join("root.raw"), "x").unwrap();
         std::fs::create_dir(&new).unwrap();
-        assert!(plan().unwrap().make(&empty(library.path()), &new).is_err());
+        assert!(
+            plan()
+                .unwrap()
+                .make(&empty(library.path()), &new, 2224)
+                .is_err()
+        );
         assert_eq!(std::fs::read_dir(&new).unwrap().count(), 0);
 
         // Or a file nobody agreed to would be in the clone, which limina does not ask about.

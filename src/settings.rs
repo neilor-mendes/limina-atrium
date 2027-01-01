@@ -611,6 +611,12 @@ fn copy_firmware(bundle: &Path, firmware: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// The SSH port a VM is pinned to, if it is.
+pub fn pinned_port(bundle: &Path) -> Option<u16> {
+    let (_, def) = definition(bundle).ok()?;
+    Some(def.ssh_port()).filter(|port| *port != 0)
+}
+
 pub fn definition(bundle: &Path) -> Result<(String, Definition)> {
     let text = std::fs::read_to_string(bundle.join("vm.toml")).context("reading vm.toml")?;
     let def = parse(&text)?;

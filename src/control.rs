@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::net::TcpListener;
 use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -320,6 +321,11 @@ impl Control {
             )));
         };
         let plan = clone::plan(&vm.path, asked.cdroms, agreed)?;
+        // With any port it could be given the original's, which then does not start.
+        let ssh_port = match settings::pinned_port(&vm.path) {
+            Some(pinned) => free_port(pinned, &self.list()?),
+            None => 0,
+        };
         // Not a name limina or Atrium takes for a VM's.
         let making = tempfile::Builder::new()
             .prefix(".clone-")
@@ -341,7 +347,7 @@ impl Control {
 
         let (clones, of) = (self.clones.clone(), id.to_string());
         let copying = std::thread::spawn(move || {
-            let made = plan.make(&empty, &to);
+            let made = plan.make(&empty, &to, ssh_port);
             // What is left of one that failed.
             drop(making);
             drop(stopped);
@@ -462,9 +468,13 @@ impl Control {
             .context("opening the VM's log")?;
         let mut command = Command::new(&self.limina);
         command.arg("start").arg(&vm.path);
-        run_until(command, log, START_WAIT, || {
+        let started = run_until(command, log, START_WAIT, || {
             limina::read(&vm.path).pid.is_some()
-        })?;
+        });
+        if let Err(e) = started {
+            let others = self.list().unwrap_or_default();
+            return Err(Refusal::Failed(port_taken(&vm, &others, e)));
+        }
         Ok(limina::read(&vm.path))
     }
 
@@ -550,6 +560,40 @@ impl Control {
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A port past `from` that no VM is pinned to or has now, and that nothing else on the Mac listens
+/// on. 0, which is any, if there is none.
+fn free_port(from: u16, vms: &[Vm]) -> u16 {
+    let taken: Vec<u16> = vms
+        .iter()
+        .flat_map(|vm| [vm.ssh_port, settings::pinned_port(&vm.path)])
+        .flatten()
+        .collect();
+    (from..=u16::MAX)
+        .skip(1)
+        .filter(|port| !taken.contains(port))
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap_or(0)
+}
+
+/// Why a VM did not start, and which other has its SSH port if that is why.
+fn port_taken(vm: &Vm, others: &[Vm], why: anyhow::Error) -> anyhow::Error {
+    let pinned = settings::pinned_port(&vm.path);
+    let holder = others
+        .iter()
+        .find(|o| o.path != vm.path && o.ssh_port.is_some() && o.ssh_port == pinned);
+    match (pinned, holder) {
+        (Some(port), Some(holder)) if why.to_string().contains("already in use") => {
+            anyhow::anyhow!(
+                "{} is pinned to SSH port {port}, which {} has now. Stop {1}, or change the port \
+                 under Network in the Hardware of either.",
+                vm.name,
+                holder.name
+            )
+        }
+        _ => why,
+    }
 }
 
 /// The name is the folder's too.
@@ -828,6 +872,36 @@ if ($verb eq 'create') {
         let revision = control.settings("u").unwrap().revision;
         assert!(control.change("u", &revision, Change::default()).is_err());
         assert!(control.start("u").is_err() && control.delete("u").is_err());
+    }
+
+    #[test]
+    fn a_clone_does_not_compete_for_the_ssh_port() {
+        let lib = tempfile::tempdir().unwrap();
+        let control = fake(lib.path());
+        let pin = |folder: &str, id: &str, port: u16| {
+            let vm = bundle(lib.path(), folder, id);
+            let text = std::fs::read_to_string(vm.join("vm.toml")).unwrap();
+            let net = format!("[[network]]\nmode = \"nat\"\nssh_port = {port}\n");
+            std::fs::write(vm.join("vm.toml"), text + &net).unwrap();
+            vm
+        };
+        // Three in a row, the last of them something else's.
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap().port();
+        let vm = pin("vm", "u", busy - 2);
+        pin("another", "a", busy - 1);
+        let clone = serde_json::from_str(r#"{"name":"two"}"#).unwrap();
+        control.clone_vm("u", clone).unwrap();
+        let port = settings::pinned_port(&lib.path().join("two.liminavm")).unwrap();
+        assert!(port > busy, "{port}");
+
+        // Another that was given it all the same is named.
+        let (vm, mut two) = (limina::read(&vm), control.find("a").unwrap());
+        let refused = || anyhow::anyhow!("host port {} is already in use", busy - 2);
+        let why = |others: &[Vm]| port_taken(&vm, others, refused()).to_string();
+        assert!(why(&[two.clone()]).starts_with("host port"));
+        two.ssh_port = Some(busy - 2);
+        assert!(why(&[two]).contains("which another has now. Stop another, or"));
     }
 
     #[test]
