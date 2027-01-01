@@ -268,6 +268,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "clone" => "Clone",
                 "delete" => "Move to Trash",
                 "settings" => "Change settings",
+                "login" => "Change start at login",
                 _ => return None,
             };
             (what, Some(id.to_string()))
@@ -285,6 +286,35 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         vm,
         name,
     })
+}
+
+/// Start the VMs chosen for it, one after another, unless they were at this login already.
+pub async fn start_chosen(app: Arc<Shared>) {
+    let due = app.chosen.due().unwrap_or_else(|e| {
+        eprintln!("starting VMs at login: {e:#}");
+        Default::default()
+    });
+    for id in due {
+        let app = app.clone();
+        let one = tokio::task::spawn_blocking(move || {
+            let Ok(vm) = app.control.find(&id) else {
+                return;
+            };
+            if vm.pid.is_some() {
+                return;
+            }
+            let job = Job {
+                what: "Start",
+                server: None,
+                vm: Some(id.clone()),
+                name: vm.name,
+            };
+            let task = app.tasks.begin("Login", &job, None);
+            let error = app.control.start(&id).err().map(|e| e.to_string());
+            app.tasks.end(task, error.as_deref());
+        });
+        let _ = one.await;
+    }
 }
 
 /// The VMs of a server, as its API tells them.

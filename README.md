@@ -53,6 +53,24 @@ What this does and does not protect:
 - Another user of this Mac, or a web page open in your browser, cannot use it without a key.
 - A program running as you can: it can already run `limina` itself.
 
+## At login
+
+```sh
+atrium login on --images ~/ISOs    # now and at each login, with the options of `atrium serve`
+atrium login status
+atrium login off                   # also ends it; VMs go on running
+```
+
+macOS then starts Atrium when you log in, and again if it fails. To change its options, run
+`atrium login on` with the new ones. It runs the `atrium` you ran that with, so leave that where it
+is; after building it again, run `atrium login on` once more. End an Atrium in a terminal first.
+What it says is in `~/Library/Logs/app.limina.atrium.log`. macOS may ask whether it may read a folder
+such as Downloads. An address for `--listen` that is not there yet, as a VPN's, is waited for.
+
+**Start at login**, in a VM's Options, starts that VM with it, or resumes it. That is done once for
+each login, so a VM you stop stays stopped. One that needs your agreement is not started, and Recent
+tasks says so. A Mac nobody logs in to starts neither: turn on automatic login if it has to.
+
 ## From other machines
 
 ```sh
@@ -109,6 +127,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
+| `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |

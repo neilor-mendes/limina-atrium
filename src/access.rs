@@ -83,7 +83,7 @@ pub fn needed(method: &Method, path: &str) -> Role {
             | [
                 "vms",
                 _,
-                "clone" | "console" | "screen" | "settings" | "snapshots",
+                "clone" | "console" | "screen" | "settings" | "snapshots" | "login",
             ],
         ) => Role::Viewer,
         ("POST", ["vms", _, "start" | "stop" | "suspend" | "snapshots"]) => Role::Operator,

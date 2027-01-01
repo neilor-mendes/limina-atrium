@@ -466,7 +466,14 @@ pub(crate) mod tests {
             crate::servers::Secrets::Memory,
         );
         let tasks = crate::tasks::Tasks::open(&dir.path().join("atrium.db")).unwrap();
-        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
+        let app = Shared::new(
+            fake(dir.path()),
+            keys,
+            servers,
+            tasks,
+            crate::login::Chosen::at(dir.path().join("login.toml")),
+            "mac".into(),
+        );
         let router = crate::server::router(app.clone(), crate::server::Door::loopback(port));
         tokio::spawn(async move { axum::serve(listener, router).await });
         Site {

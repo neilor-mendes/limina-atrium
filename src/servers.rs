@@ -630,7 +630,14 @@ mod tests {
         let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), Secrets::Memory);
         let tasks = crate::tasks::Tasks::open(&dir.path().join("atrium.db")).unwrap();
-        let app = Shared::new(fake(dir.path()), keys, servers, tasks, name.into());
+        let app = Shared::new(
+            fake(dir.path()),
+            keys,
+            servers,
+            tasks,
+            crate::login::Chosen::at(dir.path().join("login.toml")),
+            name.into(),
+        );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let at = listener.local_addr().unwrap();
