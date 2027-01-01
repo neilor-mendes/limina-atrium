@@ -36,6 +36,7 @@ use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
 use crate::snapshots::Snapshot;
+use crate::space;
 use crate::tasks::{self, Tasks};
 use crate::tries::Tries;
 use crate::usage::{Series, Span};
@@ -262,6 +263,8 @@ pub fn router(app: App, door: Door) -> Router {
             "/api/vms/{id}/snapshots/{snapshot}/delete",
             post(drop_snapshot),
         )
+        .route("/api/vms/storage", get(space::show))
+        .route("/api/vms/storage/forget-images", post(space::forget_images))
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
@@ -865,6 +868,12 @@ mod tests {
             ("GET", "/api/vms/new", Role::Viewer),
             ("GET", "/api/vms/new/x", Role::Viewer),
             ("GET", "/api/vms/usage/hour", Role::Viewer),
+            ("GET", "/api/vms/storage", Role::Viewer),
+            (
+                "POST",
+                "/api/vms/storage/forget-images",
+                Role::Administrator,
+            ),
             ("GET", "/api/vms/u/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/clone", Role::Viewer),
             ("GET", "/api/vms/u/settings", Role::Viewer),

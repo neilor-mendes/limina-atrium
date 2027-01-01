@@ -385,11 +385,43 @@ async function lookKeys(now = false) {
   draw();
 }
 
+// What takes a server's disk space.
+let room = { key: "", space: null, error: "", at: -Infinity };
+async function lookRoom(site, now = false) {
+  if (room.key !== site.id) room = { key: site.id, space: null, error: "", at: -Infinity };
+  if (site.offline || (!now && performance.now() - room.at < 15000)) return;
+  const asked = room;
+  room.at = performance.now();
+  try {
+    asked.space = await call("GET", `${site.base}/storage`);
+    asked.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    asked.error = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old to say what takes space. Update it there.` : why(e);
+  }
+  draw();
+}
+async function forgetImages(at) {
+  const site = siteOf(at.dataset.site);
+  const text = `This frees ${gb(room.space.images.bytes)}. The VMs there are stay as they are. The next new VM with a system on it takes longer, as its image is downloaded again.`;
+  if (!(await ask("Delete the downloaded images?", text, "Delete", { danger: true }))) return;
+  try {
+    await call("POST", `${site.base}/storage/forget-images`);
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    room.error = why(e);
+    draw();
+    return lookTasks();
+  }
+  lookRoom(site, true);
+  lookTasks();
+}
+
 function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots });
+const over = () => ({ usage: spent.usage, span, tables, shots, room });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -406,6 +438,7 @@ function page() {
   const site = siteOf(route.site);
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
   lookUsageOf(site);
+  if (route.kind === "server" && route.tab === "storage" && site.ready) lookRoom(site);
   if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked, over())];
   const vm = vmOf(site, route.vm);
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
@@ -572,6 +605,7 @@ const DO = {
   take: openTaking,
   "go-back": goBack,
   "drop-shot": dropShot,
+  "forget-images": forgetImages,
   plan: openPlanning,
   "back-up": backUpNow,
   "end-backups": endBackups,

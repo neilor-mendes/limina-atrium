@@ -283,9 +283,28 @@ function tasksPanel(tasks, open, nameOf) {
     open && h("div", { class: "h-40 overflow-auto border-t border-line", "data-key": "list", tabindex: "0", "aria-label": "Recent tasks" }, tasks.length ? table(["Time", "Task", "Object", "Server", "Key", "Result"], tasks.map((t) => { const [name, server] = nameOf(t); return row(String(t.id), [when(t.begun), t.what, name, server, t.who, result(t)]); })) : h("p", { class: "p-4 text-help text-muted" }, "What is asked here, such as to start a VM, is listed here with what came of it.")));
 }
 
+// What takes the space of the volume a server's VMs are on, the largest first.
+function storageOf(site, { space, error }) {
+  const wrong = error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "no space" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, error));
+  if (!space) return wrong || loading("space");
+  const { total, free, vms, images } = space;
+  const all = (vm) => vm.files + vm.snapshots.bytes + vm.backups.bytes;
+  const kept = ({ count, bytes }, tab, vm) => (count ? link(pageOf(site, vm, tab), `${count}, ${gb(bytes)}`) : "—");
+  return [
+    wrong,
+    total && h("section", { class: "panel grid gap-1 p-4", "data-key": "volume" }, gauge("Disk of the VMs", total - free, total, `${gb(free)} free of ${gb(total)}. Other files of the Mac are on it too.`)),
+    h("section", { class: "panel", "data-key": "vms" }, h("h2", { class: "panel-title" }, "Virtual machines"),
+      vms.length ? table(["Name", "VM", "Snapshots", "Backups", "Backups are in"], [...vms].sort((a, b) => all(b) - all(a)).map((vm) => row(vm.id || vm.name, [link(pageOf(site, vm), vm.name), gb(vm.files), kept(vm.snapshots, "snapshots", vm), vm.away ? "Not there now" : kept(vm.backups, "backups", vm), vm.folder || "—"])))
+        : h("p", { class: "p-4 text-muted" }, "There are no VMs."),
+      h("p", { class: "hint px-4 py-3" }, "Of snapshots and backups, this is what deleting them frees at least. A snapshot shares with its VM what has not changed since, so it grows as the VM changes. VMs moved to the Trash take their space until it is emptied.")),
+    h("section", { class: "panel", "data-key": "images" }, h("h2", { class: "panel-title" }, "Downloaded images"),
+      h("div", { class: "flex flex-wrap items-center gap-4 p-4" }, h("p", { class: "min-w-0 flex-1" }, images.count ? `${many(images.count, "file")}, ${gb(images.bytes)}` : "There are none."), images.count > 0 && may(site.role, "administrator") && button("Delete…", "", "btn-danger", { "data-do": "forget-images", "data-site": site.id, "aria-label": "Delete the downloaded images" })),
+      h("p", { class: "hint px-4 pb-4" }, "What new VMs with a system on them start from. The VMs there are do not need them."))];
+}
+
 function serverPageOf(site, route, picked, over) {
   const actions = [site.server && site.ours && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
-  const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
+  const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"], ["storage", "Storage"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
   const key = `server ${site.id} ${route.tab}`;
   if (!site.ready && !site.offline) return [top, loading(key)];
   const note = site.offline && offlineNote(site);
@@ -295,11 +314,12 @@ function serverPageOf(site, route, picked, over) {
     const how = h("p", { class: "p-4 text-muted" }, "Atrium offers the ISOs of the folder it was started with, as in ", h("code", null, "atrium serve --images ~/Downloads"), ". A new VM can have any other ISO of that Mac by its path.");
     return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
   }
+  if (route.tab === "storage") return [top, scroll(key, note, storageOf(site, over.room))];
   const { cpu, held } = used(site);
   const mac = site.mac;
   return [top, scroll(key, note, h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]" },
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
-      mac && h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU used by VMs", cpu, 1000, `of ${many(mac.cpus, "CPU")}`), gauge("Memory used by VMs", held, mac.memory, mac.memory ? `${gb(held)} of ${gb(mac.memory)}` : ""), h("div", { class: "grid content-start gap-1" }, h("p", { class: "text-muted" }, "Storage"), h("p", { class: "text-heading" }, mac.free === null ? "—" : gb(mac.free)), h("p", { class: "hint" }, "free for VMs"))),
+      mac && h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU used by VMs", cpu, 1000, `of ${many(mac.cpus, "CPU")}`), gauge("Memory used by VMs", held, mac.memory, mac.memory ? `${gb(held)} of ${gb(mac.memory)}` : ""), h("div", { class: "grid content-start gap-1" }, h("p", { class: "text-muted" }, "Storage"), h("p", { class: "text-heading" }, mac.free === null ? "—" : gb(mac.free)), h("p", { class: "hint" }, "free for VMs. ", link(serverPage(site, "storage"), "What takes space")))),
       performanceOf("The VMs' use of this Mac", over.usage, { ...over, bytes: mac?.memory }),
       panel("Virtual machines", list.length ? vmTable(list) : h("div", { class: "grid justify-items-center gap-2 p-8 text-center" }, h("h3", { class: "text-section" }, "There are no VMs on this server yet"), h("p", { class: "text-muted" }, may(site.role, "administrator") ? "Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list." : "One that an administrator makes shows up in this list.")))),
     panel("Server", facts([["Name", site.name], ["Address", site.address || "This server"], ["CPUs", mac && String(mac.cpus)], ["Memory", mac?.memory && gb(mac.memory)], ["Interfaces", mac?.uplinks.map((u) => u.label).join(", ")]]))))];

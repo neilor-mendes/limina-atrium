@@ -24,7 +24,7 @@ use objc2_foundation::{NSFileManager, NSString, NSURL};
 use crate::catalogue::{self, Image, Setup};
 use crate::clone;
 use crate::limina::{self, State, Vm};
-use crate::mac::Mac;
+use crate::mac::{self, Mac};
 use crate::settings::{self, Change, Drive, SerialConsole, Settings};
 use crate::snapshots::{self, Aside, Snapshot};
 use crate::usage::{self, Series, Span};
@@ -780,6 +780,12 @@ impl Control {
             limina::read(&path).state != State::Running
         })?;
         Ok(limina::read(&vm.path))
+    }
+
+    /// How much the volume the VMs are on holds, and how much of it is free.
+    pub fn room(&self) -> (Option<u64>, Option<u64>) {
+        let library = self.library();
+        (mac::volume_size(&library), mac::free_space(&library))
     }
 
     /// What one VM used, or all of them together.

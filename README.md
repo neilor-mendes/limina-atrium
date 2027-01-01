@@ -138,6 +138,8 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
 | `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
+| `GET /api/vms/storage` | the disk's size and room, and what each VM, its snapshots, its backups and the downloaded images take, in bytes |
+| `POST /api/vms/storage/forget-images` | delete the downloaded images |
 | `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
 | `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
@@ -262,6 +264,14 @@ Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM
 gone, copy `files` to limina's library as `<name>.liminavm`. Schedules are in `backups.toml`, beside
 the keys.
 
+## Disk space
+
+**Storage**, on a server's page, says what each VM, its snapshots and its backups take, and how full
+the disk is. On APFS a snapshot shares with the VM's disk what has not changed since, so of snapshots
+and backups it says what is theirs alone, which deleting them gives back. What two snapshots share and
+the disk no longer has is in neither's, so deleting both can give back more. An administrator can also
+delete the images downloaded for new VMs there. Disks outside a VM's folder are not counted.
+
 ## Deleting VMs
 
 **Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
@@ -374,6 +384,7 @@ not reach the guest.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
+- `src/space.rs`: what takes the disk space.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.

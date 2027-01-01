@@ -157,6 +157,11 @@ impl Backups {
         Ok(self.read()?.remove(vm))
     }
 
+    /// Where a VM's are.
+    pub fn folder(&self, vm: &str) -> Result<Option<PathBuf>> {
+        Ok(self.of(vm)?.map(|s| s.into))
+    }
+
     fn going(&self) -> MutexGuard<'_, HashMap<String, Going>> {
         self.going.lock().unwrap_or_else(PoisonError::into_inner)
     }

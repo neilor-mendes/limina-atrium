@@ -204,12 +204,21 @@ fn memory() -> Option<u64> {
 }
 
 pub fn free_space(path: &Path) -> Option<u64> {
+    let st = volume(path)?;
+    Some(st.f_bavail.saturating_mul(u64::from(st.f_bsize)))
+}
+
+pub fn volume_size(path: &Path) -> Option<u64> {
+    let st = volume(path)?;
+    Some(st.f_blocks.saturating_mul(u64::from(st.f_bsize)))
+}
+
+fn volume(path: &Path) -> Option<libc::statfs> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `path` is NUL-terminated, and `st` is read only after a call that filled it.
-    let st = unsafe {
+    unsafe {
         let mut st = std::mem::zeroed::<libc::statfs>();
-        (libc::statfs(path.as_ptr(), &mut st) == 0).then_some(st)?
-    };
-    Some(st.f_bavail.saturating_mul(u64::from(st.f_bsize)))
+        (libc::statfs(path.as_ptr(), &mut st) == 0).then_some(st)
+    }
 }

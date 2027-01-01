@@ -285,6 +285,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["keys", "role"] if method == Method::POST => ("Change key role", None),
         ["keys", "revoke"] if method == Method::POST => ("Revoke key", None),
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
+        ["vms", "storage", _] if method == Method::POST => ("Delete downloaded images", None),
         ["vms", id, "snapshots"] if method == Method::POST => {
             ("Take snapshot", Some(id.to_string()))
         }

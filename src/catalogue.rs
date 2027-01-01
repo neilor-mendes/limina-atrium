@@ -14,7 +14,7 @@ use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha_crypt::{PasswordHasher, ShaCrypt};
 use sha2::{Digest, Sha256, Sha512};
+
+use crate::space::{self, Amount};
 
 const GIB: u64 = 1 << 30;
 
@@ -207,10 +209,44 @@ fn cache() -> Result<PathBuf> {
     Ok(Path::new(&home).join("Library/Caches/Limina Atrium"))
 }
 
+/// One at a time: the second of two that want the same image finds it there.
+static ALONE: Mutex<()> = Mutex::new(());
+
+/// Atrium's own in the cache: an image, or what is left of one that was being made.
+fn is_ours(name: &str) -> bool {
+    let end = |rest: &str| rest.ends_with(".raw") || [".download", ".part"].contains(&rest);
+    let mut ids = IMAGES
+        .iter()
+        .filter_map(|image| name.strip_prefix(image.id));
+    ids.any(end)
+}
+
+/// What the downloaded images take.
+pub fn downloaded() -> Result<Amount> {
+    Ok(space::files(&cache()?, is_ours))
+}
+
+/// Delete them. `false` if one is being downloaded.
+pub fn forget() -> Result<bool> {
+    let _alone = match ALONE.try_lock() {
+        Ok(alone) => alone,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(false),
+    };
+    let Ok(entries) = std::fs::read_dir(cache()?) else {
+        return Ok(true);
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(is_ours) {
+            std::fs::remove_file(entry.path())
+                .with_context(|| format!("deleting {}", entry.path().display()))?;
+        }
+    }
+    Ok(true)
+}
+
 /// An image as a raw disk, downloaded if the one there is not today's. `say` is told how it goes.
 pub fn fetch(image: &Image, say: &dyn Fn(String)) -> Result<PathBuf> {
-    // One at a time: the second of two that want the same one finds it there.
-    static ALONE: Mutex<()> = Mutex::new(());
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = cache()?;
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
