@@ -180,7 +180,7 @@ async fn run(
             Err(why) => (String::new(), Some(why)),
         };
         if let Some(n) = note.as_mut().filter(|n| n.contains("no window")) {
-            *n = "This VM runs without a window or a screen. Screen in its Settings gives it one from its next start, if the Limina there knows how.".into();
+            *n = "This VM runs without a window or a screen. Screen, under Display in its Hardware, gives it one from its next start, if the Limina there knows how.".into();
         }
         let status = Status {
             name,

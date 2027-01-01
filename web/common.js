@@ -63,6 +63,7 @@ const ICONS = {
   menu: "M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11",
   more: "M3.5 8v.1 M8 8v.1 M12.5 8v.1",
   network: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c-4 4-4 8 0 12 M8 2c4 4 4 8 0 12",
+  pause: "M5.5 3.5v9 M10.5 3.5v9",
   play: "M5 3l8 5-8 5z",
   plus: "M8 3v10 M3 8h10",
   right: "M6.5 4l4 4-4 4",
@@ -106,6 +107,7 @@ const STATES = {
   "paused-disk-full": ["Paused", "The Mac's disk is full"],
   parked: ["Suspended", "Its window is open on the Mac"],
   stopping: ["Shutting down"],
+  suspending: ["Suspending"],
   error: ["Error"],
 };
 

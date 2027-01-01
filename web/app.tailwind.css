@@ -165,7 +165,7 @@
   .state::before { @apply size-2.5 shrink-0 rounded-full bg-idle-mark content-['']; }
   .state[data-state="running"]::before { @apply bg-success-mark; }
   .state:is([data-state="suspended"], [data-state="parked"])::before { @apply bg-transparent ring-2 ring-success-mark ring-inset; }
-  .state:is([data-state="paused-disk-full"], [data-state="stopping"], [data-state="busy"])::before { @apply bg-warning-mark; }
+  .state:is([data-state="paused-disk-full"], [data-state="stopping"], [data-state="suspending"], [data-state="busy"])::before { @apply bg-warning-mark; }
   .state .alert { @apply hidden; }
   .state:is([data-state="error"], [data-state="paused-disk-full"]) { @apply before:hidden; }
   .state:is([data-state="error"], [data-state="paused-disk-full"]) .alert { @apply inline; }

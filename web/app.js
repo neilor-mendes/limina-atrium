@@ -20,6 +20,9 @@ function show(signedIn) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   for (const site of sites) site.end();
   sites = [];
+  clearTimeout(tasksTimer);
+  tasks = { revision: 0, list: [] };
+  $("tasks").replaceChildren();
   // With its tab, which may be typing into a VM.
   $("main").replaceChildren();
   $("key").focus();
@@ -94,6 +97,7 @@ class Site {
     this.busy.set(id, words);
     this.failed.delete(id);
     draw();
+    setTimeout(lookTasks, 150);
     try {
       await call("POST", this.path(id, verb), body);
     } catch (e) {
@@ -161,20 +165,112 @@ async function look(site, vm) {
   draw();
 }
 
+// What was used over the span chosen, by a VM or by all of a server's.
+let span = "hour";
+const tables = new Set();
+let spent = { key: "", usage: null, at: -Infinity };
+async function lookUsage(site, vm) {
+  const key = `${vm ? named(site, vm) : site.id} ${span}`;
+  // The other span's stays until this one's is here.
+  if (spent.key !== key) spent = { key, usage: spent.key.split(" ")[0] === key.split(" ")[0] ? spent.usage : null, at: -Infinity };
+  if (site.offline || (vm && (!vm.id || vm.problem)) || performance.now() - spent.at < 30000) return;
+  spent.at = performance.now();
+  // An older Atrium there does not know it, and then there are no charts.
+  const usage = await call("GET", vm ? site.path(vm.id, `usage/${span}`) : `${site.base}/usage/${span}`).catch(() => null);
+  if (spent.key !== key || !usage) return;
+  spent.usage = usage;
+  draw();
+}
+
+// The line that reads a chart: where the pointer or the arrow keys are.
+let reading = null;
+function read() {
+  for (const plot of document.querySelectorAll("[data-plot]")) {
+    const { list, from, span: all, step, top, words } = plots.get(plot.dataset.plot);
+    const i = reading?.id === plot.dataset.plot ? list.findIndex((p) => p[0] === reading.at) : -1;
+    const [cross, tip] = [plot.querySelector(".cross"), plot.querySelector(".tip")];
+    cross.hidden = tip.hidden = i < 0;
+    if (i < 0) continue;
+    const [at, value] = list[i];
+    const x = Math.min(1, Math.max(0, (at + step / 2 - from) / all)) * plot.clientWidth;
+    cross.style.left = `${x}px`;
+    tip.replaceChildren(h("b", { class: "font-semibold text-ink" }, words(value)), ` at ${clock(at)}`);
+    tip.style.left = `${Math.min(Math.max(0, x - tip.offsetWidth / 2), plot.clientWidth - tip.offsetWidth)}px`;
+    tip.style.top = value / top > 0.6 ? "auto" : "";
+    tip.style.bottom = value / top > 0.6 ? "4px" : "";
+  }
+}
+$("main").addEventListener("pointermove", (event) => {
+  const plot = event.target.closest("[data-plot]");
+  if (!plot && !reading) return;
+  reading = null;
+  if (plot) {
+    const { list, from, span: all, step } = plots.get(plot.dataset.plot);
+    const box = plot.getBoundingClientRect();
+    const at = from + ((event.clientX - box.left) / box.width) * all - step / 2;
+    reading = { id: plot.dataset.plot, at: list.reduce((best, p) => (Math.abs(p[0] - at) < Math.abs(best - at) ? p[0] : best), list[0][0]) };
+  }
+  read();
+});
+addEventListener("resize", read);
+$("main").addEventListener("pointerleave", () => ((reading = null), read()));
+$("main").addEventListener("focusout", () => ((reading = null), read()));
+$("main").addEventListener("keydown", (event) => {
+  const plot = event.target.closest("[data-plot]");
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!plot || !by) return;
+  event.preventDefault();
+  const { list } = plots.get(plot.dataset.plot);
+  const i = reading?.id === plot.dataset.plot ? list.findIndex((p) => p[0] === reading.at) + by : list.length - 1;
+  reading = { id: plot.dataset.plot, at: list[Math.min(Math.max(i, 0), list.length - 1)][0] };
+  read();
+});
+
+// What was asked through this Atrium, here and of other servers.
+let tasks = { revision: 0, list: [] };
+let tasksTimer = 0;
+// On a small window they would leave little of the page.
+let tasksOpen = (localStorage.getItem("tasks") || (innerHeight < 800 || innerWidth < 640 ? "shut" : "open")) === "open";
+async function lookTasks() {
+  clearTimeout(tasksTimer);
+  const answer = await call("GET", `/api/tasks/${tasks.revision}`).catch(() => null);
+  clearTimeout(tasksTimer);
+  if (!sites.length) return;
+  tasksTimer = setTimeout(lookTasks, REFRESH_MS);
+  if (!answer?.tasks) return;
+  tasks = { revision: answer.revision, list: answer.tasks };
+  drawTasks();
+}
+function drawTasks() {
+  patch($("tasks"), h("div", null, tasksPanel(tasks.list, tasksOpen, (task) => {
+    const site = task.server ? siteOf(task.server) : sites[0];
+    const name = task.name || site?.vms.find((vm) => vm.id === task.vm)?.name || (task.vm ? "" : task.server_name);
+    return [name || "—", task.server_name || site?.name || "—"];
+  })));
+}
+
 function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
+}
+
+const over = () => ({ usage: spent.usage, span, tables });
+// Only where there are charts to show it.
+function lookUsageOf(site) {
+  const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
+  if (route.tab === "summary" && (route.kind === "server" || vm)) lookUsage(site, vm);
 }
 
 function page() {
   if (route.kind === "all") return ["Atrium", allPage(sites, route, picked)];
   const site = siteOf(route.site);
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
-  if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked)];
+  lookUsageOf(site);
+  if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked, over())];
   const vm = vmOf(site, route.vm);
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
   if (!vm) return ["Atrium", gone("No such VM", `${site.name} has no such VM now. It may have been deleted there.`)];
   if (route.tab === "summary") look(site, vm);
-  return [`${vm.name} – Atrium`, vmPage(site, vm, route, detail.key === named(site, vm) ? detail.settings : null)];
+  return [`${vm.name} – Atrium`, vmPage(site, vm, route, detail.key === named(site, vm) ? detail.settings : null, over())];
 }
 
 function draw() {
@@ -186,6 +282,8 @@ function draw() {
   const [title, inside] = page();
   document.title = title;
   patch($("main"), h("main", null, inside));
+  read();
+  drawTasks();
 }
 
 function side(open) {
@@ -235,6 +333,7 @@ $("theme").onclick = () => {
 };
 
 const start = (site, vm) => canStart(vm) && site.act(vm.id, "start", vm.state === "suspended" ? "Resuming" : "Starting");
+const suspend = (site, vm) => canSuspend(vm) && site.act(vm.id, "suspend", "Suspending");
 const stop = (site, vm) => canStop(vm) && site.act(vm.id, "stop", "Shutting down", {});
 async function force(site, vm) {
   const text = "It ends at once, as if its power were cut. What the guest has not saved is lost.";
@@ -254,7 +353,7 @@ function openMenu(at) {
   };
   const go = (tab) => () => (location.hash = pageOf(site, vm, tab));
   const idle = !site.busy.has(vm.id) && !site.offline;
-  const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm))].filter(Boolean);
+  const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
   menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
@@ -282,6 +381,14 @@ const DO = {
   },
   "start-picked": () => forPicked(start),
   "stop-picked": () => forPicked(stop),
+  "suspend-picked": () => forPicked(suspend),
+  span: (at) => ((span = at.dataset.span), draw()),
+  "as-table": (at) => (tables.delete(at.dataset.chart) || tables.add(at.dataset.chart), draw()),
+  tasks: () => {
+    tasksOpen = !tasksOpen;
+    localStorage.setItem("tasks", tasksOpen ? "open" : "shut");
+    drawTasks();
+  },
 };
 // Those picked that the page shows.
 function forPicked(does) {
@@ -300,6 +407,7 @@ async function begin() {
     show(true);
     sites = [null, ...servers].map((server) => new Site(server));
     draw();
+    lookTasks();
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
     $("sign-in").hidden = false;

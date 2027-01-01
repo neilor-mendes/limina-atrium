@@ -31,7 +31,9 @@ use crate::limina::Vm;
 use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
+use crate::tasks::{self, Tasks, Who};
 use crate::tries::Tries;
+use crate::usage::{Series, Span};
 
 const COOKIE: &str = "atrium_session";
 /// Over https: a browser takes a cookie of this name only from this very host, over https.
@@ -92,6 +94,7 @@ pub struct Shared {
     /// What this Mac is called, for the page to say which one it shows.
     pub name: String,
     pub levers: Levers,
+    pub tasks: Tasks,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
     sessions: Mutex<HashMap<String, Session>>,
     tries: Tries,
@@ -100,13 +103,14 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(control: Control, keys: Keys, servers: Servers, name: String) -> App {
+    pub fn new(control: Control, keys: Keys, servers: Servers, tasks: Tasks, name: String) -> App {
         Arc::new(Self {
             control,
             keys,
             servers,
             name,
             levers: Levers::default(),
+            tasks,
             sessions: Mutex::default(),
             tries: Tries::default(),
         })
@@ -117,26 +121,31 @@ impl Shared {
     }
 
     pub fn signed_in(&self, headers: &HeaderMap) -> anyhow::Result<bool> {
+        Ok(self.who(headers)?.is_some())
+    }
+
+    /// The name of the key the request is signed in with.
+    fn who(&self, headers: &HeaderMap) -> anyhow::Result<Option<String>> {
         if let Some(given) = headers.get(header::AUTHORIZATION) {
             let secret = given.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
             return Ok(match secret {
-                Some(secret) => self.keys.find(secret)?.is_some(),
-                None => false,
+                Some(secret) => self.keys.find(secret)?.map(|key| key.name),
+                None => None,
             });
         }
         let Some(cookie) = cookie(headers) else {
-            return Ok(false);
+            return Ok(None);
         };
         let id = keys::hash(cookie);
         let mut sessions = self.sessions();
-        let good = match sessions.get(&id) {
-            Some(s) => s.until > Instant::now() && self.keys.holds(&s.key)?,
-            None => return Ok(false),
+        let Some(session) = sessions.get(&id) else {
+            return Ok(None);
         };
-        if !good {
-            sessions.remove(&id);
+        if session.until > Instant::now() && self.keys.holds(&session.key)? {
+            return Ok(Some(session.key.name.clone()));
         }
-        Ok(good)
+        sessions.remove(&id);
+        Ok(None)
     }
 }
 
@@ -197,6 +206,10 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
+        .route("/api/vms/{id}/suspend", post(suspend))
+        .route("/api/vms/usage/{span}", get(usage_of_all))
+        .route("/api/vms/{id}/usage/{span}", get(usage))
+        .route("/api/tasks/{seen}", get(tasks::list))
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
@@ -208,6 +221,8 @@ pub fn router(app: App, door: Door) -> Router {
             "/api/servers/{id}/vms/{*rest}",
             get(servers::pass).post(servers::pass),
         )
+        .route_layer(middleware::from_fn_with_state(app.clone(), tasks::record))
+        // The last is the first a request meets.
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
         .route(
@@ -351,7 +366,7 @@ fn is_ours(headers: &HeaderMap, method: &Method, door: &Door) -> Result<(), &'st
 
 async fn need_key(
     State(app): State<App>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, Failure> {
     let from = sender(request.extensions());
@@ -359,7 +374,8 @@ async fn need_key(
     if with_key && let Some(left) = app.tries.wait(from, Instant::now()) {
         return Err(Failure::wait(left));
     }
-    if app.signed_in(request.headers())? {
+    if let Some(who) = app.who(request.headers())? {
+        request.extensions_mut().insert(Who(who));
         if with_key {
             app.tries.right(from);
         }
@@ -472,6 +488,26 @@ async fn stop(
         .map(Json)
 }
 
+async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.suspend(&id)).await.map(Json)
+}
+
+async fn usage(
+    State(app): State<App>,
+    Path((id, span)): Path<(String, Span)>,
+) -> Result<Json<Series>, Failure> {
+    blocking(app, move |c| c.usage(Some(&id), span))
+        .await
+        .map(Json)
+}
+
+async fn usage_of_all(
+    State(app): State<App>,
+    Path(span): Path<Span>,
+) -> Result<Json<Series>, Failure> {
+    blocking(app, move |c| c.usage(None, span)).await.map(Json)
+}
+
 async fn open_console(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -536,7 +572,8 @@ mod tests {
         let keys = Keys::at(dir.path().join("keys.toml"));
         let key = keys.create("test").unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
-        let app = Shared::new(fake(dir.path()), keys, servers, "mac".into());
+        let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
         Site { dir, app, key }
     }
 
@@ -579,6 +616,10 @@ mod tests {
             ("GET", "/api/vms"),
             ("POST", "/api/vms/u/start"),
             ("POST", "/api/vms/u/stop"),
+            ("POST", "/api/vms/u/suspend"),
+            ("GET", "/api/vms/u/usage/day"),
+            ("GET", "/api/vms/usage/hour"),
+            ("GET", "/api/tasks/0"),
             ("GET", "/api/vms/u/settings"),
             ("GET", "/api/servers"),
             ("POST", "/api/servers"),
@@ -748,5 +789,76 @@ mod tests {
         }
         let other = ask("localhost:7345", "https://localhost:7345").await;
         assert_eq!(other.0, 403);
+    }
+
+    /// The tasks there are, once none is under way.
+    async fn tasks(site: &Site) -> Vec<serde_json::Value> {
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        for _ in 0..200 {
+            let (_, _, body) = send(site, "GET", "/api/tasks/0", &auth, "").await;
+            let listing: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let tasks = listing["tasks"].as_array().unwrap().clone();
+            if tasks.iter().all(|t| !t["ended"].is_null()) {
+                let seen = format!("/api/tasks/{}", listing["revision"]);
+                let (_, _, body) = send(site, "GET", &seen, &auth, "").await;
+                assert!(body.contains(r#""tasks":null"#), "{body}");
+                return tasks;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("a task never ended");
+    }
+
+    #[tokio::test]
+    async fn what_was_asked_is_kept_with_what_came_of_it() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let refuse = site.dir.path().join("vm.liminavm/refuse");
+        let ask = async |path: &str, body: &str| send(&site, "POST", path, &auth, body).await.0;
+
+        std::fs::write(&refuse, "").unwrap();
+        assert_eq!(ask("/api/vms/u/start", "").await, 422);
+        std::fs::remove_file(&refuse).unwrap();
+        assert_eq!(ask("/api/vms/u/start", "").await, 200);
+        assert_eq!(ask("/api/vms/u/suspend", "").await, 200);
+        assert_eq!(tasks(&site).await.len(), 3);
+        assert_eq!(ask("/api/vms/u/start", "").await, 200);
+        // This guest ignores it.
+        assert_eq!(ask("/api/vms/u/stop", "{}").await, 200);
+        tasks(&site).await;
+        assert_eq!(ask("/api/vms/u/stop", r#"{"force":true}"#).await, 200);
+        assert_eq!(ask("/api/vms/nobody/delete", "").await, 404);
+
+        let tasks = tasks(&site).await;
+        let said: Vec<String> = tasks
+            .iter()
+            .rev()
+            .map(|t| {
+                let text = |k: &str| {
+                    t[k].as_str()
+                        .unwrap_or("-")
+                        .split('\n')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                };
+                assert_eq!(text("who"), "test");
+                format!("{}|{}|{}", text("what"), text("name"), text("error"))
+            })
+            .collect();
+        assert!(said[0].starts_with("Start|vm|") && said[0].contains("cannot start"));
+        assert_eq!(
+            said[1..],
+            [
+                "Start|vm|-",
+                "Suspend|vm|-",
+                "Start|vm|-",
+                "Shut down|vm|It goes on running.",
+                "Force stop|vm|-",
+                "Move to Trash||there is no such VM"
+            ]
+        );
     }
 }

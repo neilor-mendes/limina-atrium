@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ use objc2_foundation::{NSFileManager, NSString, NSURL};
 use crate::limina::{self, State, Vm};
 use crate::mac::Mac;
 use crate::settings::{self, Change, Drive, SerialConsole, Settings};
+use crate::usage::{self, Series, Span};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 
@@ -326,6 +327,47 @@ impl Control {
         Ok(limina::read(&vm.path))
     }
 
+    /// Write the guest's session to the disk and end it, for the next start to resume. Answers once
+    /// that is under way: the guest may take a minute to go quiet, and may refuse to.
+    pub fn suspend(&self, id: &str) -> Result<Vm, Refusal> {
+        let asked = self.asked();
+        let vm = self.find(id)?;
+        let why = match vm.state {
+            State::Running if asked.get(id) != vm.pid.as_ref() => None,
+            State::Running | State::Stopping => Some("is shutting down"),
+            State::Suspending => Some("is already being suspended"),
+            State::Suspended | State::Parked => Some("is already suspended"),
+            State::PausedDiskFull => Some("is paused: free some space on the Mac first"),
+            State::Stopped => Some("is not running"),
+        };
+        if let Some(why) = why {
+            return Err(Refusal::Conflict(format!("{} {why}", vm.name)));
+        }
+        let mut command = Command::new(&self.limina);
+        command.arg("suspend").arg(&vm.path);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        let path = vm.path.clone();
+        run_until(command, output, STOP_WAIT, move || {
+            limina::read(&path).state != State::Running
+        })?;
+        Ok(limina::read(&vm.path))
+    }
+
+    /// What one VM used, or all of them together.
+    pub fn usage(&self, id: Option<&str>, span: Span) -> Result<Series, Refusal> {
+        let vms = match id {
+            Some(id) => vec![self.find(id)?],
+            None => self.list()?,
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs() as i64);
+        Ok(usage::series(
+            vms.iter().map(|vm| vm.path.as_path()),
+            span,
+            now,
+        ))
+    }
+
     /// Ask the guest to power off; with `force`, end it now.
     pub fn stop(&self, id: &str, force: bool) -> Result<Vm, Refusal> {
         let mut asked = self.asked();
@@ -338,6 +380,9 @@ impl Control {
                 "{} is already suspended, with its window open on the Mac",
                 vm.name
             )));
+        }
+        if !force && vm.state == State::Suspending {
+            return Err(Refusal::Conflict(format!("{} is being suspended", vm.name)));
         }
         if !force && (vm.state == State::Stopping || asked.get(id) == Some(&pid)) {
             return Err(Refusal::Conflict(format!(
@@ -473,6 +518,11 @@ if ($verb eq 'create') {
     open(my $p, '>', "$vm/run/supervisor.pid"); print $p "$$\n"; close $p;
     $SIG{TERM} = 'IGNORE';
     sleep 30;
+} elsif ($verb eq 'suspend' && -e "$vm/restless") {
+    print STDERR "Error: it was not suspended\n"; exit 1;
+} elsif ($verb eq 'suspend') {
+    open(my $p, '<', "$vm/run/supervisor.pid"); my $pid = <$p>; chomp $pid;
+    open(my $s, '>', "$vm/run/snapshot.bin"); kill('KILL', $pid);
 } else {
     open(my $p, '<', "$vm/run/supervisor.pid"); my $pid = <$p>; chomp $pid;
     kill(($rest[0] // '') eq '--force' ? 'KILL' : 'TERM', $pid);
@@ -583,6 +633,30 @@ if ($verb eq 'create') {
         // Another run is another supervisor, which has not been asked.
         control.start("u").unwrap();
         control.stop("u", false).unwrap();
+        control.stop("u", true).unwrap();
+    }
+
+    #[test]
+    fn only_a_running_vm_is_suspended() {
+        let lib = tempfile::tempdir().unwrap();
+        let path = bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let refused = |why: &str| {
+            let said = control.suspend("u").unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+        };
+        refused("is not running");
+        control.start("u").unwrap();
+        std::fs::write(path.join("restless"), "").unwrap();
+        refused("it was not suspended");
+        std::fs::remove_file(path.join("restless")).unwrap();
+        control.suspend("u").unwrap();
+        assert_eq!(control.find("u").unwrap().state, State::Suspended);
+        refused("is already suspended");
+        control.start("u").unwrap();
+        // The fake guest ignores it. One that is shutting down is not to be suspended.
+        control.stop("u", false).unwrap();
+        refused("is shutting down");
         control.stop("u", true).unwrap();
     }
 

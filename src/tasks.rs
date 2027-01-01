@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+
+//! What was asked through this Atrium, of its own VMs and of other servers', and what came of it.
+//!
+//! It is in SQLite, in `atrium.db` beside the keys, so that it is there after a restart.
+
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::server::{Failure, Shared};
+use crate::servers;
+
+/// How many are kept.
+const KEPT: i64 = 200;
+/// How often a VM is looked at while it shuts down or is suspended.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1500 });
+/// How long a guest may take for it.
+const LONGEST: Duration = Duration::from_secs(600);
+/// How long a VM may seem to do nothing about it: limina gives a suspend 75 seconds.
+const UNHEARD: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 90_000 });
+
+/// The name of the key a request came with.
+#[derive(Clone)]
+pub struct Who(pub String);
+
+pub struct Tasks {
+    db: Mutex<Connection>,
+    /// Another number whenever something changed, so that a page that asks again is told only that
+    /// nothing did.
+    revision: Mutex<i64>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Task {
+    id: i64,
+    /// When it was asked and was over, in milliseconds since 1970.
+    begun: i64,
+    ended: Option<i64>,
+    who: String,
+    what: String,
+    /// The other server it was for, if it was not this one.
+    server: Option<String>,
+    /// What that was called then.
+    server_name: Option<String>,
+    vm: Option<String>,
+    /// What it was done to, as it was called then.
+    name: String,
+    /// Why it failed.
+    error: Option<String>,
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as i64)
+}
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Tasks {
+    pub fn open(path: &Path) -> Result<Self> {
+        let opening = || format!("opening {}", path.display());
+        // Only this user's, from the moment it is made.
+        if let Some(dir) = path.parent() {
+            let mut make = std::fs::DirBuilder::new();
+            make.recursive(true).mode(0o700).create(dir)?;
+        }
+        let mut file = std::fs::OpenOptions::new();
+        file.create(true).append(true).mode(0o600);
+        file.open(path).with_context(opening)?;
+        let mut db = Connection::open(path).with_context(opening)?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .with_context(opening)?;
+        anyhow::ensure!(
+            version <= 1,
+            "{} was made by a newer Atrium",
+            path.display()
+        );
+        if version == 0 {
+            let change = db.transaction()?;
+            change.execute_batch(
+                "CREATE TABLE task (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   begun INTEGER NOT NULL,
+                   ended INTEGER,
+                   who TEXT NOT NULL,
+                   what TEXT NOT NULL,
+                   server TEXT,
+                   server_name TEXT,
+                   vm TEXT,
+                   name TEXT NOT NULL,
+                   error TEXT
+                 ) STRICT;
+                 PRAGMA user_version = 1;",
+            )?;
+            change.commit()?;
+        }
+        db.execute(
+            "UPDATE task SET ended = begun, error = 'Atrium ended before this was over.'
+             WHERE ended IS NULL",
+            [],
+        )?;
+        Ok(Self {
+            db: Mutex::new(db),
+            revision: Mutex::new(now_ms()),
+        })
+    }
+
+    /// Change the record. What was asked goes on if it cannot be written.
+    fn write(&self, change: impl FnOnce(&Connection) -> rusqlite::Result<i64>) -> i64 {
+        let result = change(&held(&self.db));
+        *held(&self.revision) += 1;
+        result.unwrap_or_else(|e| {
+            eprintln!("recording a task: {e}");
+            0
+        })
+    }
+
+    fn begin(&self, who: &str, job: &Job, server_name: Option<&str>) -> i64 {
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO task (begun, who, what, server, server_name, vm, name)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    now_ms(),
+                    who,
+                    job.what,
+                    job.server,
+                    server_name,
+                    job.vm,
+                    job.name
+                ],
+            )?;
+            let id = db.last_insert_rowid();
+            db.execute("DELETE FROM task WHERE id <= ?", [id - KEPT])?;
+            Ok(id)
+        })
+    }
+
+    fn name(&self, id: i64, name: &str) {
+        self.write(|db| {
+            db.execute("UPDATE task SET name = ? WHERE id = ?", params![name, id])?;
+            Ok(0)
+        });
+    }
+
+    fn end(&self, id: i64, error: Option<&str>) {
+        self.write(|db| {
+            db.execute(
+                "UPDATE task SET ended = ?, error = ? WHERE id = ?",
+                params![now_ms(), error, id],
+            )?;
+            Ok(0)
+        });
+    }
+
+    /// The newest first.
+    fn list(&self) -> Result<Vec<Task>> {
+        let db = held(&self.db);
+        let mut all = db.prepare(
+            "SELECT id, begun, ended, who, what, server, server_name, vm, name, error FROM task
+             ORDER BY id DESC",
+        )?;
+        let rows = all.query_map([], |r| {
+            Ok(Task {
+                id: r.get(0)?,
+                begun: r.get(1)?,
+                ended: r.get(2)?,
+                who: r.get(3)?,
+                what: r.get(4)?,
+                server: r.get(5)?,
+                server_name: r.get(6)?,
+                vm: r.get(7)?,
+                name: r.get(8)?,
+                error: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[derive(Serialize)]
+pub struct Listing {
+    revision: i64,
+    /// Not there if nothing changed since the revision asked about.
+    tasks: Option<Vec<Task>>,
+}
+
+pub async fn list(
+    State(app): State<Arc<Shared>>,
+    axum::extract::Path(seen): axum::extract::Path<i64>,
+) -> Result<Json<Listing>, Failure> {
+    let revision = *held(&app.tasks.revision);
+    let tasks = (revision != seen).then(|| app.tasks.list()).transpose()?;
+    Ok(Json(Listing { revision, tasks }))
+}
+
+/// Something asked, as the request says it.
+#[derive(Debug, PartialEq)]
+struct Job {
+    what: &'static str,
+    server: Option<String>,
+    vm: Option<String>,
+    name: String,
+}
+
+/// What of a request's body says what it is.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Said {
+    force: bool,
+    name: String,
+    address: String,
+}
+
+/// `None` for a request that changes nothing.
+fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
+    let said: Said = serde_json::from_slice(body).unwrap_or_default();
+    let parts: Vec<&str> = path.strip_prefix("/api/")?.split('/').collect();
+    let (server, rest) = match parts.as_slice() {
+        ["servers"] if method == Method::POST => {
+            return Some(Job {
+                what: "Add server",
+                server: None,
+                vm: None,
+                name: said.address,
+            });
+        }
+        ["servers", id, rest @ ..] => (Some(id.to_string()), rest),
+        rest => (None, rest),
+    };
+    let (what, vm) = match *rest {
+        [] if method == Method::DELETE => ("Remove server", None),
+        ["vms", "new"] if method == Method::POST => ("Create VM", None),
+        ["vms", id, verb] if method == Method::POST => {
+            let what = match verb {
+                "start" => "Start",
+                "stop" if said.force => "Force stop",
+                "stop" => "Shut down",
+                "suspend" => "Suspend",
+                "delete" => "Move to Trash",
+                "settings" => "Change settings",
+                _ => return None,
+            };
+            (what, Some(id.to_string()))
+        }
+        _ => return None,
+    };
+    let name = if vm.is_none() {
+        said.name
+    } else {
+        String::new()
+    };
+    Some(Job {
+        what,
+        server,
+        vm,
+        name,
+    })
+}
+
+/// The VMs of a server, as its API tells them.
+async fn vms(app: &Arc<Shared>, server: Option<&str>) -> Result<Vec<Value>> {
+    if let Some(id) = server {
+        return servers::vms(app, id).await;
+    }
+    let app = app.clone();
+    let list = tokio::task::spawn_blocking(move || app.control.list()).await??;
+    Ok(list
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<_, _>>()?)
+}
+
+fn with_id<'a>(vms: &'a [Value], id: &str) -> Option<&'a Value> {
+    vms.iter().find(|vm| vm["id"] == id)
+}
+
+/// Carry out a request that changes something, and keep what came of it. It is carried out to its
+/// end even if whoever asked goes away.
+pub async fn record(
+    State(app): State<Arc<Shared>>,
+    Extension(Who(who)): Extension<Who>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    if request.method() == Method::GET {
+        return Ok(next.run(request).await);
+    }
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, 4 << 10)
+        .await
+        .map_err(|e| Failure(StatusCode::PAYLOAD_TOO_LARGE, e.to_string()))?;
+    let job = job(&parts.method, parts.uri.path(), &body);
+    let request = Request::from_parts(parts, Body::from(body));
+    let Some(job) = job else {
+        return Ok(next.run(request).await);
+    };
+    let all = tokio::spawn(async move {
+        let server = job
+            .server
+            .as_deref()
+            .and_then(|id| app.servers.get(id).ok()?);
+        let server_name = server.map(|s| s.name);
+        let id = app.tasks.begin(&who, &job, server_name.as_deref());
+        let learn_name = async {
+            if let Some(vm) = &job.vm
+                && let Ok(vms) = vms(&app, job.server.as_deref()).await
+                && let Some(name) = with_id(&vms, vm).and_then(|vm| vm["name"].as_str())
+            {
+                app.tasks.name(id, name);
+            }
+        };
+        let response = if job.what == "Move to Trash" {
+            learn_name.await;
+            next.run(request).await
+        } else {
+            tokio::join!(learn_name, next.run(request)).1
+        };
+        if response.status().is_client_error() || response.status().is_server_error() {
+            let (parts, body) = response.into_parts();
+            let body = to_bytes(body, 64 << 10).await.unwrap_or_default();
+            let said: Option<Value> = serde_json::from_slice(&body).ok();
+            let why = said.as_ref().and_then(|v| v["error"].as_str());
+            let text = String::from_utf8_lossy(&body);
+            app.tasks.end(id, Some(why.unwrap_or(&text)));
+            return Response::from_parts(parts, Body::from(body));
+        }
+        match job {
+            Job {
+                what: what @ ("Shut down" | "Suspend"),
+                server,
+                vm: Some(vm),
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let error = follow(&app, what == "Suspend", server.as_deref(), &vm).await;
+                    app.tasks.end(id, error);
+                });
+            }
+            _ => app.tasks.end(id, None),
+        }
+        response
+    });
+    Ok(all.await.unwrap_or_else(|e| {
+        let kind = [(header::CONTENT_TYPE, "text/plain")];
+        (StatusCode::INTERNAL_SERVER_ERROR, kind, e.to_string()).into_response()
+    }))
+}
+
+/// Wait for the guest to have shut down, or to be suspended, and answer why it was not.
+async fn follow(
+    app: &Arc<Shared>,
+    suspend: bool,
+    server: Option<&str>,
+    id: &str,
+) -> Option<&'static str> {
+    let begun = Instant::now();
+    let mut seen = false;
+    loop {
+        tokio::time::sleep(LOOK).await;
+        let waited = begun.elapsed();
+        if waited > LONGEST {
+            return Some("It was still not over after 10 minutes.");
+        }
+        // One that does not answer now may later.
+        let Ok(vms) = vms(app, server).await else {
+            continue;
+        };
+        let state = with_id(&vms, id).and_then(|vm| vm["state"].as_str());
+        match (suspend, state) {
+            (false, None | Some("stopped" | "suspended")) => return None,
+            (true, Some("suspended" | "parked")) => return None,
+            (true, None | Some("stopped")) => return Some("It stopped without being suspended."),
+            (false, Some("stopping")) | (true, Some("suspending")) => seen = true,
+            // It was over, and it was started again since.
+            (false, _) if seen => return None,
+            (true, _) if seen || waited > UNHEARD => {
+                return Some(
+                    "It was not suspended, and goes on running. A guest that cannot go quiet, as \
+                     one with a shared folder, is woken again.",
+                );
+            }
+            (false, _) if waited > UNHEARD => return Some("It goes on running."),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn job_named(name: &str) -> Job {
+        Job {
+            what: "Start",
+            server: None,
+            vm: Some("u".into()),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn tasks_outlive_atrium_and_only_the_last_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/atrium.db");
+        let tasks = Tasks::open(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        for i in 0..KEPT + 5 {
+            let id = tasks.begin("laptop", &job_named(&i.to_string()), None);
+            tasks.end(id, (i == KEPT).then_some("no room"));
+        }
+        let open = tasks.begin("laptop", &job_named(""), None);
+        tasks.name(open, "it's \"here\"");
+        drop(tasks);
+
+        let list = Tasks::open(&path).unwrap().list().unwrap();
+        assert_eq!(list.len() as i64, KEPT);
+        assert_eq!(list[0].name, "it's \"here\"");
+        assert!(list[0].ended.is_some());
+        let ended = list[0].error.as_deref().unwrap();
+        assert!(ended.contains("Atrium ended"), "{ended}");
+        assert_eq!((list[1].who.as_str(), &list[1].error), ("laptop", &None));
+        assert_eq!(list[5].error.as_deref(), Some("no room"));
+    }
+
+    #[test]
+    fn a_newer_atriums_record_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atrium.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA user_version = 2").unwrap();
+        let why = Tasks::open(&path).err().unwrap().to_string();
+        assert!(why.contains("newer"), "{why}");
+    }
+
+    #[test]
+    fn a_request_says_what_is_asked() {
+        let of = |method: Method, path: &str, body: &str| {
+            job(&method, path, body.as_bytes()).map(|j| {
+                let (server, vm) = (j.server.unwrap_or_default(), j.vm.unwrap_or_default());
+                format!("{}|{server}|{vm}|{}", j.what, j.name)
+            })
+        };
+        for (path, body, job) in [
+            ("vms/u/stop", "{}", "Shut down||u|"),
+            ("vms/u/stop", r#"{"force":true}"#, "Force stop||u|"),
+            ("servers/s/vms/u/suspend", "", "Suspend|s|u|"),
+            ("vms/u/settings", "{\"change\":{}}", "Change settings||u|"),
+            ("servers/s/vms/new", r#"{"name":"x"}"#, "Create VM|s||x"),
+            (
+                "servers",
+                r#"{"address":"a:1","key":"k"}"#,
+                "Add server|||a:1",
+            ),
+        ] {
+            let path = format!("/api/{path}");
+            assert_eq!(of(Method::POST, &path, body).as_deref(), Some(job));
+        }
+        let removed = of(Method::DELETE, "/api/servers/s", "");
+        assert_eq!(removed.as_deref(), Some("Remove server|s||"));
+        assert_eq!(of(Method::POST, "/api/servers/look", "{}"), None);
+        assert_eq!(of(Method::POST, "/api/vms/u/other", "{}"), None);
+    }
+}

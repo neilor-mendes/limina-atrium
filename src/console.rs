@@ -443,7 +443,8 @@ pub(crate) mod tests {
             dir.path().join("servers.toml"),
             crate::servers::Secrets::Memory,
         );
-        let app = Shared::new(fake(dir.path()), keys, servers, "mac".into());
+        let tasks = crate::tasks::Tasks::open(&dir.path().join("atrium.db")).unwrap();
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
         let router = crate::server::router(app.clone(), crate::server::Door::loopback(port));
         tokio::spawn(async move { axum::serve(listener, router).await });
         Site {

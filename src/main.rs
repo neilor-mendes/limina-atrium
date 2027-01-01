@@ -12,7 +12,9 @@ mod screen;
 mod server;
 mod servers;
 mod settings;
+mod tasks;
 mod tries;
+mod usage;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
@@ -25,6 +27,7 @@ use identity::Identity;
 use keys::Keys;
 use server::Door;
 use servers::{Secrets, Servers};
+use tasks::Tasks;
 
 #[derive(Parser)]
 #[command(
@@ -185,7 +188,8 @@ async fn serve(
         keys.path().with_file_name("servers.toml"),
         Secrets::Keychain,
     );
-    let shared = server::Shared::new(control, keys, servers, name.clone());
+    let tasks = Tasks::open(&keys.path().with_file_name("atrium.db"))?;
+    let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
     let end = axum_server::Handle::new();
     if let Some(identity) = identity {
         let config = axum_server::tls_rustls::RustlsConfig::from_config(identity.server_config()?);

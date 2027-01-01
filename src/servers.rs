@@ -100,7 +100,7 @@ impl Servers {
         }
     }
 
-    fn get(&self, id: &str) -> Result<Option<Server>> {
+    pub fn get(&self, id: &str) -> Result<Option<Server>> {
         Ok(self.list()?.into_iter().find(|s| s.id == id))
     }
 
@@ -528,6 +528,22 @@ pub async fn pass(State(app): State<Arc<Shared>>, request: Request) -> Result<Re
     }
 }
 
+/// The VMs of another server, as it tells them.
+pub async fn vms(app: &Arc<Shared>, id: &str) -> Result<Vec<serde_json::Value>> {
+    let server = app.servers.get(id)?.context("there is no such server")?;
+    let reading = app.clone();
+    let key = tokio::task::spawn_blocking(move || reading.servers.key(&server.id)).await??;
+    let mut there = connect(&server.address, Some(&server.fingerprint)).await?;
+    let (method, none) = (Method::GET, HeaderMap::new());
+    let answer = there
+        .ask(method, "/api/vms", &key, none, Bytes::new())
+        .await?;
+    ensure!(answer.status().is_success(), "{}", answer.status());
+    let body = collect(answer.into_body()).await?;
+    let mut listing: serde_json::Value = serde_json::from_slice(&body)?;
+    Ok(serde_json::from_value(listing["vms"].take())?)
+}
+
 /// Carry a console between the two, for as long as the browser is signed in here and the server
 /// is one of ours.
 async fn join(
@@ -585,7 +601,8 @@ mod tests {
         let keys = Keys::at(dir.path().join("keys.toml"));
         let key = keys.create("test").unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), Secrets::Memory);
-        let app = Shared::new(fake(dir.path()), keys, servers, name.into());
+        let tasks = crate::tasks::Tasks::open(&dir.path().join("atrium.db")).unwrap();
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, name.into());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let at = listener.local_addr().unwrap();
@@ -713,6 +730,24 @@ mod tests {
         let gone = format!("/api/servers/{}", added.id);
         assert_eq!(here.ask("DELETE", &gone, "").await.0, 204);
         assert_eq!(here.ask("GET", &vms, "").await.0, 404);
+
+        // What was asked of it is told here, with its names, though it is gone.
+        let (_, body) = here.ask("GET", "/api/tasks/0", "").await;
+        let listing: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let said = listing["tasks"].as_array().unwrap().iter().rev();
+        let said = said.map(|t| format!("{} {} {}", t["what"], t["server_name"], t["name"]));
+        let address = format!("{:?}", there.address);
+        assert_eq!(
+            said.collect::<Vec<_>>()[2..],
+            [
+                format!(r#""Add server" null {address}"#),
+                r#""Start" "there" "vm""#.into(),
+                r#""Force stop" "there" "vm""#.into(),
+                r#""Remove server" "there" """#.into(),
+            ]
+        );
+        let db = std::fs::read(here.dir.path().join("atrium.db")).unwrap();
+        assert!(!String::from_utf8_lossy(&db).contains(&there.key));
     }
 
     #[tokio::test(flavor = "multi_thread")]

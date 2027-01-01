@@ -79,6 +79,8 @@ pub enum State {
     /// Suspended, with its window still waiting on the Mac.
     Parked,
     Stopping,
+    /// Its session is being written, or its guest asked to go quiet for that.
+    Suspending,
 }
 
 /// What a running VM costs the Mac.
@@ -95,6 +97,7 @@ struct Told {
     parked: bool,
     stopping: bool,
     disk_full: bool,
+    suspending: bool,
     display: bool,
     ssh_port: Option<u16>,
     address: Option<String>,
@@ -183,6 +186,7 @@ fn state(up: Option<&Told>, session: bool) -> State {
         Some(t) if t.stopping => State::Stopping,
         Some(t) if t.parked => State::Parked,
         Some(t) if t.disk_full => State::PausedDiskFull,
+        Some(t) if t.suspending => State::Suspending,
         // A session on disk under a live supervisor is one it is writing, or has just resumed.
         Some(_) => State::Running,
         None if session => State::Suspended,
@@ -270,6 +274,7 @@ impl Told {
             "window" | "display" => self.display |= value == "yes",
             "parked" => self.parked = value == "yes",
             "stopping" => self.stopping = value == "yes",
+            "suspending" => self.suspending = value == "yes",
             "disk-full" => self.disk_full = value == "yes",
             "ssh-port" => self.ssh_port = value.parse().ok(),
             "address" => {

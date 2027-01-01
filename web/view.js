@@ -53,6 +53,13 @@ function patch(old, now) {
   if (old.id) for (const bar of old.querySelectorAll("[data-full]")) bar.style.width = `${bar.dataset.full}%`;
 }
 
+// The same for a drawing.
+function s(tag, attributes) {
+  const at = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) at.setAttribute(name, value);
+  return at;
+}
+
 const link = (to, ...inside) => h("a", { href: to, class: "font-medium" }, ...inside);
 const button = (label, glyph, classes, attributes) => h("button", { type: "button", class: `btn ${classes || ""}`, ...attributes }, glyph && icon(glyph), label);
 const stateOf = (state, word) => h("span", { class: "state", "data-state": state }, h("span", { class: "alert" }, icon("alert")), word);
@@ -91,6 +98,7 @@ function doing(site, vm) {
   const state = vm.problem ? "error" : vm.state;
   return [state, ...STATES[state]];
 }
+const canSuspend = (vm) => vm.id && vm.state === "running";
 const isUp = (vm) => !vm.problem && vm.state !== "stopped" && vm.state !== "suspended";
 const canStart = (vm) => vm.id && !vm.problem && !isUp(vm);
 const canStop = (vm) => vm.id && (vm.state === "running" || vm.state === "paused-disk-full");
@@ -152,6 +160,7 @@ function vmsTab(list, picked, withServer, newOn) {
       newOn && button("New VM…", "plus", "", { "data-do": "new", "data-site": newOn }),
       button("Start", "play", "", { "data-do": "start-picked", disabled: !some.some(([, vm]) => canStart(vm)) }),
       button("Stop", "stop", "", { "data-do": "stop-picked", disabled: !some.some(([, vm]) => canStop(vm)) }),
+      button("Suspend", "pause", "", { "data-do": "suspend-picked", disabled: !some.some(([, vm]) => canSuspend(vm)) }),
       h("span", { class: "hint ml-2", role: "status" }, some.length ? `${some.length} picked` : "None picked")),
     list.length ? vmTable(list, { picked, withServer }) : h("p", { class: "p-4 text-muted" }, "There are no VMs."));
 }
@@ -199,7 +208,72 @@ function allPage(sites, route, picked) {
     }))))];
 }
 
-function serverPageOf(site, route, picked) {
+// ---- What was used over time
+
+// What each chart shows, for the line under the pointer to read: by its name.
+const plots = new Map();
+const clock = (secs, more) => new Date(secs * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...more });
+
+// One measure over the span. `value` takes it out of a point, `words` says it, and `top` is the most
+// the scale shows.
+function chart({ id, title, usage, asTable, value, words, top }) {
+  const { now, span, step, points } = usage;
+  const from = now - span;
+  const list = points.map((p) => [p[0], value(p)]);
+  plots.set(id, { list, from, span, step, top, words });
+  const last = list.at(-1);
+  const current = last && now - last[0] < 2 * step ? words(last[1]) : "—";
+  const head = h("h3", { class: "panel-title" }, title, h("span", { class: "ml-auto tabular-nums" }, current), h("button", { type: "button", class: "btn btn-plain px-2 text-help", "data-do": "as-table", "data-chart": id, "aria-pressed": String(asTable) }, asTable ? "Chart" : "Table"));
+  if (!list.length) return h("section", { class: "panel" }, head, h("p", { class: "grid h-44 place-items-center p-4 text-help text-muted" }, `Nothing ran in the last ${span > 3600 ? "day" : "hour"}.`));
+  if (asTable) return h("section", { class: "panel" }, head, h("div", { class: "h-44 overflow-y-auto", tabindex: "0", "aria-label": `${title}, by time` }, table(["Time", title], [...list].reverse().map(([at, v]) => row(String(at), [clock(at), words(v)])))));
+  const x = (at) => (((Math.max(at, from) - from) / span) * 600).toFixed(1);
+  const y = (v) => (120 - Math.min(1, v / top) * 120).toFixed(1);
+  // A stretch without points is one in which nothing ran: the line stops there.
+  const runs = [];
+  for (const [i, p] of list.entries()) i && p[0] - list[i - 1][0] <= step ? runs.at(-1).push(p) : runs.push([p]);
+  // Each point is what it was for a step, so a lone one is a short line.
+  const ends = runs.map((run) => [...run, [Math.min(run.at(-1)[0] + step, now), run.at(-1)[1]]]);
+  const path = (run) => run.map(([at, v], i) => `${i ? "L" : "M"}${x(at)} ${y(v)}`).join("");
+  const svg = s("svg", { viewBox: "0 0 600 120", preserveAspectRatio: "none", class: "absolute inset-0 h-full w-full overflow-visible", "aria-hidden": "true" });
+  for (const at of [0, 60, 120]) svg.append(s("path", { d: `M0 ${at}H600`, class: "stroke-line", "vector-effect": "non-scaling-stroke" }));
+  svg.append(s("path", { d: ends.map((run) => `${path(run)}L${x(run.at(-1)[0])} 120L${x(run[0][0])} 120Z`).join(""), class: "fill-primary/10" }));
+  svg.append(s("path", { d: ends.map(path).join(""), class: "fill-none stroke-2 stroke-primary", "vector-effect": "non-scaling-stroke", "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const most = Math.max(...list.map((p) => p[1]));
+  const plot = h("div", { class: "plot relative h-30 touch-pan-y focus-visible:outline-offset-4", "data-plot": id, tabindex: "0", role: "img", "aria-label": `${title} over the last ${span > 3600 ? "day" : "hour"}: now ${current}, at most ${words(most)}. Arrow keys read it.` },
+    svg, h("span", { class: "cross pointer-events-none absolute inset-y-0 w-px bg-border", hidden: true }), h("span", { class: "tip pointer-events-none absolute -top-2 z-10 rounded-control border border-line bg-surface px-2 py-1 text-help whitespace-nowrap shadow-lg", hidden: true }));
+  const times = span > 3600 ? ["24 h ago", "18", "12", "6", "Now"] : ["60 min ago", "45", "30", "15", "Now"];
+  return h("section", { class: "panel" }, head, h("div", { class: "grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 p-4 text-help text-muted tabular-nums" },
+    h("div", { class: "flex h-30 flex-col items-end justify-between" }, [words(top), words(top / 2), "0"].map((text) => h("span", { class: "-my-2.5" }, text))), plot,
+    h("span"), h("div", { class: "mt-2 flex justify-between" }, times.map((text) => h("span", null, text)))));
+}
+
+// CPU and memory side by side. `bytes` is the most memory there can be.
+function performanceOf(title, usage, { span, tables, bytes }) {
+  if (!usage) return null;
+  // A scale on which little can be told from nothing.
+  const most = Math.max(0, ...usage.points.map((p) => p[2] / 10));
+  const top = [10, 20, 50].find((n) => most <= n) || 100;
+  const choice = (id, name) => h("button", { type: "button", class: `btn ${span === id ? "bg-selected" : "btn-plain"}`, "data-do": "span", "data-span": id, "aria-pressed": String(span === id) }, name);
+  return h("section", { class: "grid grid-cols-1 gap-3", "data-key": "performance" }, h("div", { class: "flex items-center justify-between" }, h("h2", { class: "text-section" }, title), h("div", { class: "flex gap-1" }, choice("hour", "Hour"), choice("day", "Day"))),
+    h("div", { class: "grid grid-cols-1 gap-4 md:grid-cols-2" },
+      chart({ id: "cpu", title: "CPU", usage, asTable: tables.has("cpu"), value: (p) => p[2] / 10, words: (v) => `${v < 10 && v % 1 ? v.toFixed(1) : Math.round(v)}%`, top }),
+      chart({ id: "memory", title: "Memory", usage, asTable: tables.has("memory"), value: (p) => p[1] * 2 ** 20, words: gb, top: bytes || Math.max(...usage.points.map((p) => p[1] * 2 ** 20)) })));
+}
+
+// ---- What was asked
+
+function tasksPanel(tasks, open, nameOf) {
+  const going = tasks.filter((t) => t.ended === null).length;
+  const today = new Date().toDateString();
+  const when = (ms) => (new Date(ms).toDateString() === today ? "" : `${new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" })} `) + clock(ms / 1000, { second: "2-digit" });
+  const took = (ms) => (ms < 1000 ? "" : ms < 60000 ? `in ${Math.round(ms / 1000)} s` : `in ${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
+  const result = (t) => t.ended === null ? stateOf("busy", "In progress") : t.error !== null ? h("span", { class: "flex items-start gap-2 text-danger" }, icon("alert", "mt-0.5"), h("span", { class: "max-w-xl whitespace-normal wrap-anywhere" }, `Failed: ${t.error}`)) : h("span", { class: "flex items-center gap-2" }, icon("check", "text-success"), "Done", h("span", { class: "text-muted" }, took(t.ended - t.begun)));
+  return h("section", null,
+    h("h2", { class: "flex h-10 items-center border-t border-line px-2 text-help" }, h("button", { type: "button", class: "flex h-8 cursor-pointer items-center gap-2 rounded-control px-2 font-semibold hover:bg-hover", "data-do": "tasks", "aria-expanded": String(open) }, icon(open ? "down" : "right"), "Recent tasks"), h("span", { class: "text-muted", role: "status" }, going ? `${going} in progress` : "")),
+    open && h("div", { class: "h-40 overflow-auto border-t border-line", "data-key": "list", tabindex: "0", "aria-label": "Recent tasks" }, tasks.length ? table(["Time", "Task", "Object", "Server", "Key", "Result"], tasks.map((t) => { const [name, server] = nameOf(t); return row(String(t.id), [when(t.begun), t.what, name, server, t.who, result(t)]); })) : h("p", { class: "p-4 text-help text-muted" }, "What is asked here, such as to start a VM, is listed here with what came of it.")));
+}
+
+function serverPageOf(site, route, picked, over) {
   const actions = [button("New VM…", "plus", "btn-primary", { "data-do": "new", "data-site": site.id, disabled: Boolean(site.offline) }), site.server && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
   const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
   const key = `server ${site.id} ${route.tab}`;
@@ -216,6 +290,7 @@ function serverPageOf(site, route, picked) {
   return [top, scroll(key, note, h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]" },
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       mac && h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU used by VMs", cpu, 1000, `of ${many(mac.cpus, "CPU")}`), gauge("Memory used by VMs", held, mac.memory, mac.memory ? `${gb(held)} of ${gb(mac.memory)}` : ""), h("div", { class: "grid content-start gap-1" }, h("p", { class: "text-muted" }, "Storage"), h("p", { class: "text-heading" }, mac.free === null ? "—" : gb(mac.free)), h("p", { class: "hint" }, "free for VMs"))),
+      performanceOf("The VMs' use of this Mac", over.usage, { ...over, bytes: mac?.memory }),
       panel("Virtual machines", list.length ? vmTable(list) : h("div", { class: "grid justify-items-center gap-2 p-8 text-center" }, h("h3", { class: "text-section" }, "There are no VMs on this server yet"), h("p", { class: "text-muted" }, "Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list.")))),
     panel("Server", facts([["Name", site.name], ["Address", site.address || "This server"], ["CPUs", mac && String(mac.cpus)], ["Memory", mac?.memory && gb(mac.memory)], ["Interfaces", mac?.uplinks.map((u) => u.label).join(", ")]]))))];
 }
@@ -230,7 +305,7 @@ function drivesOf(settings) {
   }));
 }
 
-function vmPage(site, vm, route, settings) {
+function vmPage(site, vm, route, settings, over) {
   const key = named(site, vm);
   const [state, word, more] = doing(site, vm);
   const busy = site.busy.has(vm.id) || Boolean(site.offline);
@@ -262,6 +337,7 @@ function vmPage(site, vm, route, settings) {
   return [top, scroll(`vm ${key}`, notes, !vm.problem && h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]", "data-key": "summary" },
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU", vm.usage?.cpu_permille || 0, 1000, vm.usage ? "of the Mac" : "Not running"), gauge("Memory", held, bytes, vm.usage ? `${gb(held)} of ${sizeOf(vm.memory)}` : "Not running"), gauge("Disks", taken, room, settings ? `${gb(taken)} of ${gb(room)}` : "")),
+      performanceOf("Performance", over.usage, { ...over, bytes }),
       settings && panel("Drives", drivesOf(settings))),
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       h("section", { class: "panel overflow-hidden" },

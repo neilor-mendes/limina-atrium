@@ -86,6 +86,10 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
+| `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
+| `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
+| `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
+| `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
@@ -152,6 +156,15 @@ On the left are the servers and their VMs, and on the right what is chosen there
 has its VMs, which can be picked to start or stop several, and its installer images; a VM has its
 summary, **Console**, **Screen**, **Hardware** and **Options**. The address in the browser names the tab, so it
 can be kept or sent. **+** over the servers adds one.
+
+A VM's summary charts its CPU and memory over the last hour or day, and a server's those of its VMs
+together, from what limina records while they run. **Suspend** writes a VM's session to the disk, and
+its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
+woken again.
+
+**Recent tasks**, at the bottom, has the last 200 things asked through this Atrium, of other servers'
+VMs too, with the key that asked and what came of them. What is asked in limina itself is not there.
+It is kept in `atrium.db`, a SQLite file beside the keys.
 
 What a server's VMs use is the sum of what limina measures of each: it is not all that Mac is doing.
 
@@ -226,6 +239,8 @@ not reach the guest.
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
   ones, the certificate, and the HTTP side.
+- `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
+- `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
 - `src/screen.rs`: the screen, a trial.
