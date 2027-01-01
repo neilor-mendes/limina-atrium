@@ -220,11 +220,15 @@ pub fn router(app: App, door: Door) -> Router {
         )
         .route(
             "/settings",
-            get(|| asset("text/html", include_str!("../web/settings.html"))),
+            get(|| tab(TAB_POLICY, include_str!("../web/settings.html"))),
         )
         .route(
             "/settings.js",
             get(|| asset("text/javascript", include_str!("../web/settings.js"))),
+        )
+        .route(
+            "/view.js",
+            get(|| asset("text/javascript", include_str!("../web/view.js"))),
         )
         .route(
             "/app.js",
@@ -236,13 +240,16 @@ pub fn router(app: App, door: Door) -> Router {
         )
         .route(
             "/screen",
-            get(|| asset("text/html", include_str!("../web/screen.html"))),
+            get(|| tab(TAB_POLICY, include_str!("../web/screen.html"))),
         )
         .route(
             "/screen.js",
             get(|| asset("text/javascript", include_str!("../web/screen.js"))),
         )
-        .route("/console", get(console_page))
+        .route(
+            "/console",
+            get(|| tab(CONSOLE_POLICY, include_str!("../web/console.html"))),
+        )
         .route(
             "/console.js",
             get(|| asset("text/javascript", include_str!("../web/console.js"))),
@@ -268,17 +275,28 @@ async fn asset(kind: &'static str, body: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, kind)], body)
 }
 
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-                      form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+/// What a page may do. Only the main one has others in it, which are Atrium's own; `$framed` is who
+/// may have this one in theirs, and `$style` where its style sheets are from.
+macro_rules! policy {
+    ($framed:literal, $style:literal) => {
+        concat!(
+            "default-src 'none'; script-src 'self'; connect-src 'self'; frame-src 'self'; ",
+            "form-action 'none'; base-uri 'none'; frame-ancestors ",
+            $framed,
+            "; style-src ",
+            $style
+        )
+    };
+}
+const POLICY: &str = policy!("'none'", "'self'");
+/// For the pages that are tabs of the main one.
+const TAB_POLICY: &str = policy!("'self'", "'self'");
 /// The terminal writes style sheets of its own.
-const CONSOLE_POLICY: &str = "default-src 'none'; script-src 'self'; \
-                              style-src 'self' 'unsafe-inline'; connect-src 'self'; \
-                              form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CONSOLE_POLICY: &str = policy!("'self'", "'self' 'unsafe-inline'");
 
-async fn console_page() -> impl IntoResponse {
-    let policy = [(header::CONTENT_SECURITY_POLICY, CONSOLE_POLICY)];
-    let page = asset("text/html", include_str!("../web/console.html")).await;
-    (policy, page)
+async fn tab(policy: &'static str, body: &'static str) -> impl IntoResponse {
+    let policy = [(header::CONTENT_SECURITY_POLICY, policy)];
+    (policy, asset("text/html", body).await)
 }
 
 /// Refuse a request meant for another name, or sent by another site's page, and say on every

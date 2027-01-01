@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+// The main page: what the servers say, kept up to date, and what is asked of them. view.js shows it.
 "use strict";
 
 const REFRESH_MS = 2000;
 // For another server that does not answer.
 const RETRY_MS = 10000;
+// What a Mac has changes slowly, and is asked for apart.
+const MEANS_MS = 30000;
 
 let sites = [];
+const picked = new Set();
+const shut = new Set();
+let find = "";
 
 function show(signedIn) {
   $("center").hidden = !signedIn;
@@ -14,48 +20,36 @@ function show(signedIn) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   for (const site of sites) site.end();
   sites = [];
+  // With its tab, which may be typing into a VM.
+  $("main").replaceChildren();
   $("key").focus();
 }
-
-const sizeOf = (memory) => memory.replace(/G(iB|B)?$/, " GB").replace(/M(iB|B)?$/, " MB").replace(/^\d+$/, "$& MB");
-
-// Two copies of one bundle share an id, and one that cannot be read has none.
-const keyOf = (vm) => `${vm.id}/${vm.name}`;
 
 // One Mac's VMs: this server's own, or those of another it passes requests on to.
 class Site {
   constructor(server) {
     this.server = server;
+    this.id = server ? server.id : "here";
     this.base = vmsOf(server?.id);
+    this.name = server ? server.name : "This Mac";
+    this.address = server ? server.address : "";
     this.vms = [];
-    this.rows = new Map();
+    this.ready = false;
+    this.offline = "";
+    this.mac = null;
+    this.images = null;
     // What is under way or went wrong here, by VM. The server does not know either.
     this.busy = new Map();
     this.failed = new Map();
     this.asking = 0;
     this.timer = 0;
-    this.element = $("server").content.firstElementChild.cloneNode(true);
-    this.part(".server-name").textContent = server ? server.name : "This Mac";
-    this.part(".server-address").textContent = server ? server.address : "";
-    this.part(".remove-server").hidden = !server;
-    this.part(".remove-server").onclick = () => this.remove();
-    for (const at of this.element.querySelectorAll(".new-vm")) at.onclick = () => openMaking(this);
-    $("servers").append(this.element);
+    this.meansAt = -Infinity;
     this.refresh();
-  }
-
-  part(name) {
-    return this.element.querySelector(name);
   }
 
   end() {
     this.asking = -1;
     clearTimeout(this.timer);
-    this.element.remove();
-  }
-
-  get name() {
-    return this.part(".server-name").textContent;
   }
 
   path(vm, verb) {
@@ -71,128 +65,35 @@ class Site {
       const answer = await call("GET", this.base);
       if (mine !== this.asking) return;
       this.vms = answer.vms;
-      this.part(".server-name").textContent = answer.server;
-      this.part(".offline").hidden = true;
-      const none = this.vms.length === 0;
-      this.part(".loading").hidden = true;
-      this.part(".empty").hidden = !none;
-      this.part(".list").hidden = none;
-      this.part(".new-vm").hidden = none;
-      delete this.element.dataset.stale;
-      this.draw();
+      this.name = answer.server;
+      this.offline = "";
+      this.ready = true;
+      if (performance.now() - this.meansAt > MEANS_MS) this.look();
     } catch (e) {
       if (mine !== this.asking) return;
       if (e instanceof SignedOut) return show(false);
-      this.part(".offline").textContent = `Not up to date. ${why(e)}`;
-      this.part(".offline").hidden = false;
-      this.part(".loading").hidden = true;
-      this.element.dataset.stale = "";
+      this.offline = why(e);
       if (this.server) pause = RETRY_MS;
     }
     this.timer = setTimeout(() => this.refresh(), pause);
+    draw();
   }
 
-  // What each column says, by its class in the row.
-  facts(vm) {
-    const busy = this.busy.get(vm.id);
-    const state = vm.problem ? "error" : vm.state;
-    const [word, more] = busy ? [busy] : STATES[state];
-    const facts = { ".word": word, ".state-more": more, ".cpus": "", ".cpus-more": "", ".memory": "", ".memory-more": "", ".network": "" };
-    if (!vm.problem) {
-      facts[".cpus"] = `${vm.cpus} ${vm.cpus === 1 ? "CPU" : "CPUs"}`;
-      facts[".memory"] = sizeOf(vm.memory);
-      facts[".network"] = vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address || "";
-    }
-    if (vm.usage) {
-      facts[".cpus-more"] = `${(vm.usage.cpu_permille / 10).toFixed(0)}% of the Mac`;
-      facts[".memory-more"] = `${gb(vm.usage.held_mib * 2 ** 20)} in use`;
-    }
-    return [busy ? "busy" : state, facts];
-  }
-
-  makeRow(key) {
-    const row = $("row").content.firstElementChild.cloneNode(true);
-    const vm = () => this.vms.find((v) => keyOf(v) === key);
-    const part = (name) => row.querySelector(name);
-    const menu = part(".menu");
-    part(".more").popoverTargetElement = menu;
-    menu.addEventListener("beforetoggle", (event) => {
-      if (event.newState !== "open") return;
-      // Under its button, or over it where there is no room below.
-      const at = part(".more").getBoundingClientRect();
-      const below = at.bottom + 160 < innerHeight;
-      Object.assign(menu.style, {
-        left: "auto",
-        right: `${document.documentElement.clientWidth - at.right}px`,
-        top: below ? `${at.bottom + 4}px` : "auto",
-        bottom: below ? "auto" : `${innerHeight - at.top + 4}px`,
-      });
-    });
-    for (const item of menu.querySelectorAll(".menu-item")) item.addEventListener("click", () => menu.hidePopover());
-    part(".start").onclick = () => this.act(vm().id, "start", "Starting");
-    part(".stop").onclick = () => this.act(vm().id, "stop", "Shutting down", {});
-    part(".force").onclick = async () => {
-      const { id, name } = vm();
-      const text = "It ends at once, as if its power were cut. What the guest has not saved is lost.";
-      if (await ask(`Force ${name} to stop?`, text, "Force Stop", { danger: true })) this.act(id, "stop", "Stopping", { force: true });
-    };
-    return row;
-  }
-
-  // Rows are kept from one refresh to the next, so a focused button stays focused.
-  draw() {
-    const list = this.part(".vms");
-    const gone = new Set(this.rows.keys());
-    this.vms.forEach((vm, i) => {
-      const key = keyOf(vm);
-      gone.delete(key);
-      if (!this.rows.has(key)) this.rows.set(key, this.makeRow(key));
-      const row = this.rows.get(key);
-      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
-      const set = (name, text) => {
-        const at = row.querySelector(name);
-        if (at.textContent !== text) at.textContent = text;
-      };
-      const [state, facts] = this.facts(vm);
-      row.querySelector(".state").dataset.state = state;
-      set(".name", vm.name);
-      for (const [name, text] of Object.entries(facts)) set(name, text || "");
-      set(".error", this.failed.get(vm.id) || vm.problem || "");
-      const atRest = vm.state === "stopped" || vm.state === "suspended";
-      const show = (name, shown) => {
-        const at = row.querySelector(name);
-        at.hidden = !shown || !vm.id;
-        at.disabled = this.busy.has(vm.id);
-        return at;
-      };
-      const which = new URLSearchParams({ vm: vm.id, ...(this.server && { server: this.server.id }) });
-      // A VM that is up shows what there is to see of it; the other way in is in the menu.
-      const view = vm.screen ? "screen" : "console";
-      show(".open-view", !atRest).href = `/${view}?${which}`;
-      set(".open-view", vm.screen ? "Screen" : "Console");
-      show(".open-settings", true).href = `/settings?${which}`;
-      show(".menu-screen", atRest).href = `/screen?${which}`;
-      show(".menu-console", atRest || view !== "console").href = `/console?${which}`;
-      show(".start", atRest).textContent = vm.state === "suspended" ? "Resume" : "Start";
-      show(".stop", vm.state === "running" || vm.state === "paused-disk-full");
-      const force = !atRest && vm.state !== "parked";
-      show(".force", force);
-      show(".force-apart", force && view !== "console");
-      const more = show(".more", atRest || force || view !== "console");
-      more.disabled = false;
-      more.setAttribute("aria-label", `More for ${vm.name}`);
-    });
-    for (const key of gone) {
-      this.rows.get(key).remove();
-      this.rows.delete(key);
-    }
+  // What the Mac has for VMs.
+  async look() {
+    this.meansAt = performance.now();
+    const means = await call("GET", `${this.base}/new`).catch(() => null);
+    if (!means || this.asking < 0) return;
+    this.mac = means.mac;
+    this.images = means.images;
+    draw();
   }
 
   async act(id, verb, words, body) {
     if (this.busy.has(id)) return;
     this.busy.set(id, words);
     this.failed.delete(id);
-    this.draw();
+    draw();
     try {
       await call("POST", this.path(id, verb), body);
     } catch (e) {
@@ -201,24 +102,192 @@ class Site {
     } finally {
       this.busy.delete(id);
     }
-    this.draw();
+    if (this.asking < 0) return;
+    draw();
     this.refresh();
   }
 
   async remove() {
     const text = "Its VMs are not touched. The key this Atrium has for it is deleted here; revoke it on that Mac too if nothing else uses it.";
-    if (!(await ask(`Remove ${this.server.name}?`, text, "Remove", { danger: true }))) return;
+    if (!(await ask(`Remove ${this.name}?`, text, "Remove", { danger: true }))) return;
     try {
       await call("DELETE", `/api/servers/${this.server.id}`);
       sites = sites.filter((s) => s !== this);
       this.end();
+      location.hash = "#all/overview";
+      draw();
     } catch (e) {
       if (e instanceof SignedOut) return show(false);
-      this.part(".offline").textContent = why(e);
-      this.part(".offline").hidden = false;
+      this.offline = why(e);
+      draw();
     }
   }
 }
+
+// Where the page is, as its address says: `#all/…`, `#server/<id>/…` or `#vm/<server>/<id>/…`.
+function routeOf(hash) {
+  const [kind, ...rest] = hash.replace(/^#/, "").split("/").map((part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return "";
+    }
+  });
+  if (kind === "server") return { kind, site: rest[0], tab: rest[1] || "summary" };
+  if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] || "summary", section: rest[3] };
+  return { kind: "all", tab: rest[0] === "vms" ? "vms" : "overview" };
+}
+let hash = location.hash;
+let route = routeOf(hash);
+
+const siteOf = (id) => sites.find((site) => site.id === id);
+const vmOf = (site, id) => site?.vms.find((vm) => (vm.id || `~${vm.name}`) === id);
+// The site and VM a button names.
+function namedBy(at) {
+  const [, site, id] = /^([^/]*)\/(.*)$/s.exec(at.dataset.vm);
+  return [siteOf(site), vmOf(siteOf(site), id)];
+}
+
+// The settings of the VM whose summary is shown: its drives, network and the like.
+let detail = { key: "", settings: null, at: -Infinity };
+async function look(site, vm) {
+  const key = named(site, vm);
+  if (detail.key !== key) detail = { key, settings: null, at: -Infinity };
+  if (!vm.id || vm.problem || performance.now() - detail.at < 10000) return;
+  detail.at = performance.now();
+  const settings = await call("GET", site.path(vm.id, "settings")).catch(() => null);
+  if (detail.key !== key || !settings) return;
+  detail.settings = settings;
+  draw();
+}
+
+function gone(what, text) {
+  return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
+}
+
+function page() {
+  if (route.kind === "all") return ["Atrium", allPage(sites, route, picked)];
+  const site = siteOf(route.site);
+  if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
+  if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked)];
+  const vm = vmOf(site, route.vm);
+  if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
+  if (!vm) return ["Atrium", gone("No such VM", `${site.name} has no such VM now. It may have been deleted there.`)];
+  if (route.tab === "summary") look(site, vm);
+  return [`${vm.name} – Atrium`, vmPage(site, vm, route, detail.key === named(site, vm) ? detail.settings : null)];
+}
+
+function draw() {
+  if (!sites.length) return;
+  // A VM that is gone is not picked any more.
+  const there = new Set(sites.flatMap((site) => site.vms.map((vm) => named(site, vm))));
+  for (const key of picked) if (!there.has(key)) picked.delete(key);
+  patch($("tree"), tree(sites, route, find, shut));
+  const [title, inside] = page();
+  document.title = title;
+  patch($("main"), h("main", null, inside));
+}
+
+function side(open) {
+  $("side").toggleAttribute("data-open", open);
+  $("side-toggle").setAttribute("aria-expanded", String(open));
+}
+$("side-toggle").onclick = () => side(!$("side").hasAttribute("data-open"));
+
+// Settings that are not saved are asked about before their tab goes.
+let leaving = false;
+addEventListener("hashchange", async () => {
+  const to = location.hash;
+  if (to === hash) return;
+  const mayLeave = $("main").querySelector(":scope > iframe")?.contentWindow?.mayLeave;
+  if (mayLeave) {
+    history.replaceState(null, "", hash || "#all/overview");
+    if (leaving) return;
+    leaving = true;
+    const yes = await mayLeave();
+    leaving = false;
+    if (!yes) return;
+    history.replaceState(null, "", to);
+  }
+  hash = to;
+  route = routeOf(hash);
+  side(false);
+  $("menu").hidePopover();
+  draw();
+});
+
+$("find").oninput = () => {
+  find = $("find").value.trim().toLowerCase();
+  draw();
+};
+// Enter goes to the first that is found.
+$("find").onkeydown = (event) => {
+  if (event.key === "Enter" && find) [...$("tree").querySelectorAll("a")].find((a, i) => i && a.textContent.toLowerCase().includes(find))?.click();
+};
+
+$("theme").onclick = () => {
+  const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  localStorage.setItem("theme", dark ? "light" : "dark");
+  theme();
+};
+
+const start = (site, vm) => canStart(vm) && site.act(vm.id, "start", vm.state === "suspended" ? "Resuming" : "Starting");
+const stop = (site, vm) => canStop(vm) && site.act(vm.id, "stop", "Shutting down", {});
+async function force(site, vm) {
+  const text = "It ends at once, as if its power were cut. What the guest has not saved is lost.";
+  if (await ask(`Force ${vm.name} to stop?`, text, "Force Stop", { danger: true })) site.act(vm.id, "stop", "Stopping", { force: true });
+}
+
+function openMenu(at) {
+  const [site, vm] = namedBy(at);
+  if (!vm) return;
+  const item = (label, does, classes = "") => {
+    const one = h("button", { type: "button", class: `menu-item ${classes}` }, label);
+    one.onclick = () => {
+      $("menu").hidePopover();
+      does();
+    };
+    return one;
+  };
+  const go = (tab) => () => (location.hash = pageOf(site, vm, tab));
+  const idle = !site.busy.has(vm.id) && !site.offline;
+  const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm))].filter(Boolean);
+  const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
+  const menu = $("menu");
+  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Settings", go("settings"))]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.showPopover();
+  const by = at.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, by.right - menu.offsetWidth)}px`;
+  menu.style.top = `${by.bottom + 4 + menu.offsetHeight < innerHeight ? by.bottom + 4 : Math.max(8, by.top - 4 - menu.offsetHeight)}px`;
+  menu.querySelector("button")?.focus();
+}
+// A menu stays where it was opened, and its button does not.
+addEventListener("scroll", (event) => event.target !== $("menu") && $("menu").hidePopover(), { passive: true, capture: true });
+
+const DO = {
+  fold: (at) => (shut.delete(at.dataset.site) || shut.add(at.dataset.site), draw()),
+  again: (at) => siteOf(at.dataset.site)?.refresh(),
+  new: (at) => openMaking(siteOf(at.dataset.site)),
+  remove: (at) => siteOf(at.dataset.site)?.remove(),
+  menu: openMenu,
+  start: (at) => start(...namedBy(at)),
+  stop: (at) => stop(...namedBy(at)),
+  pick: (at) => (at.checked ? picked.add(at.dataset.vm) : picked.delete(at.dataset.vm), draw()),
+  "pick-all": (at) => {
+    for (const one of $("main").querySelectorAll('[data-do="pick"]:not(:disabled)')) at.checked ? picked.add(one.dataset.vm) : picked.delete(one.dataset.vm);
+    draw();
+  },
+  "start-picked": () => forPicked(start),
+  "stop-picked": () => forPicked(stop),
+};
+// Those picked that the page shows.
+function forPicked(does) {
+  for (const one of $("main").querySelectorAll('[data-do="pick"]:checked')) does(...namedBy(one));
+}
+$("center").addEventListener("click", (event) => {
+  const at = event.target.closest("[data-do]");
+  if (at) DO[at.dataset.do](at);
+});
 
 // Show this Mac and the servers added to it, if the browser is signed in.
 async function begin() {
@@ -227,6 +296,7 @@ async function begin() {
     for (const site of sites) site.end();
     show(true);
     sites = [null, ...servers].map((server) => new Site(server));
+    draw();
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
     $("sign-in").hidden = false;
@@ -234,39 +304,52 @@ async function begin() {
   }
 }
 
-// A menu stays where it was opened, and its row does not.
-addEventListener("scroll", () => document.querySelector(".menu:popover-open")?.hidePopover(), { passive: true });
-
 // The New VM dialog: the site to make it on.
 let making = null;
 
+// On the server given, else the one the page is about.
 async function openMaking(site) {
-  let means;
-  try {
-    means = await call("GET", `${site.base}/new`);
-  } catch (e) {
-    if (e instanceof SignedOut) return show(false);
-    site.part(".offline").textContent = why(e);
-    site.part(".offline").hidden = false;
-    return;
-  }
-  making = site;
-  const { mac, images } = means;
+  const on = sites.filter((s) => s.ready && !s.offline);
+  making = site || siteOf(route.site) || on[0];
+  if (!on.includes(making)) making = on[0];
+  if (!making) return;
   $("making-form").reset();
   $("making-error").textContent = "";
-  $("making-title").textContent = `New VM on ${site.name}`;
-  // Leave the Mac half of what it has.
-  $("new-cpus").value = Math.max(1, Math.min(4, mac.cpus / 2));
-  $("new-memory").value = mac.memory && mac.memory < 8 * 2 ** 30 ? "2G" : "4G";
-  $("new-size").value = "32G";
-  $("new-hint-cpus").textContent = `of ${mac.cpus} on that Mac`;
-  $("new-hint-memory").textContent = mac.memory ? `of ${gb(mac.memory)} on that Mac` : "";
-  $("new-hint-size").textContent = mac.free === null ? "Takes room as it fills" : `Takes room as it fills; ${gb(mac.free)} free now`;
-  const choices = images.map((name) => new Option(name, `image:${name}`));
-  $("new-installer").replaceChildren(...choices, new Option("Another ISO on that Mac…", "path"), new Option("Nothing yet", "none"));
-  $("new-installer").onchange();
+  $("new-server").replaceChildren(...on.map((s) => new Option(s.name, s.id, false, s === making)));
   $("making").showModal();
+  $("new-name").focus();
+  await offer();
 }
+
+// What the server chosen has for a new VM.
+async function offer() {
+  const site = making;
+  $("making-go").disabled = true;
+  try {
+    const { mac, images } = await call("GET", `${site.base}/new`);
+    if (site !== making) return;
+    // Leave the Mac half of what it has.
+    $("new-cpus").value = Math.max(1, Math.min(4, Math.floor(mac.cpus / 2)));
+    $("new-memory").value = mac.memory && mac.memory < 8 * 2 ** 30 ? "2G" : "4G";
+    $("new-size").value = "32G";
+    $("new-hint-cpus").textContent = `of ${mac.cpus} on that Mac`;
+    $("new-hint-memory").textContent = mac.memory ? `of ${gb(mac.memory)} on that Mac` : "";
+    $("new-hint-size").textContent = mac.free === null ? "Takes room as it fills" : `Takes room as it fills; ${gb(mac.free)} free now`;
+    const choices = images.map((name) => new Option(name, `image:${name}`));
+    $("new-installer").replaceChildren(...choices, new Option("Another ISO on that Mac…", "path"), new Option("Nothing yet", "none"));
+    $("new-installer").onchange();
+    $("making-error").textContent = "";
+    $("making-go").disabled = false;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    if (site === making) $("making-error").textContent = why(e);
+  }
+}
+$("new-vm").onclick = () => openMaking(null);
+$("new-server").onchange = () => {
+  making = siteOf($("new-server").value);
+  offer();
+};
 
 $("new-installer").onchange = () => {
   const other = $("new-installer").value === "path";
@@ -284,15 +367,16 @@ $("making-form").onsubmit = async (event) => {
   $("making-error").textContent = "";
   $("making-go").disabled = true;
   try {
-    await call("POST", `${site.base}/new`, vm);
+    const made = await call("POST", `${site.base}/new`, vm);
     $("making").close();
+    await site.refresh();
+    location.hash = pageOf(site, made);
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
     $("making-error").textContent = why(e);
   } finally {
     $("making-go").disabled = false;
   }
-  site.refresh();
 };
 
 // Adding a server: first its fingerprint, for the user to compare, then the key.
@@ -328,6 +412,7 @@ $("adding-form").onsubmit = async (event) => {
       const server = await call("POST", "/api/servers", { ...looked, key: $("adding-key").value });
       sites.push(new Site(server));
       $("adding").close();
+      location.hash = serverPage(sites.at(-1));
     }
   } catch (e) {
     if (e instanceof SignedOut) return show(false);

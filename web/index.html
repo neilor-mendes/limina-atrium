@@ -6,6 +6,7 @@
 <title>Atrium</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/common.js" defer></script>
+<script src="/view.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -28,69 +29,26 @@
     </div>
   </form>
 </main>
-<div id="center" class="mx-auto max-w-page px-6 py-8" hidden>
-  <header class="mb-8 flex flex-wrap items-center justify-between gap-4">
-    <h1 class="text-title">Atrium</h1>
-    <div class="flex gap-2">
-      <button id="add-server" class="btn">Add Server…</button>
-      <button id="sign-out" class="btn btn-plain">Sign Out</button>
+<div id="center" class="flex h-dvh flex-col overflow-hidden" hidden>
+  <header class="flex h-12 shrink-0 items-center gap-2 bg-chrome px-3 text-chrome-ink">
+    <button id="side-toggle" class="chrome-btn px-2 lg:hidden" data-icon="menu" aria-label="Servers and VMs" aria-controls="side" aria-expanded="false"></button>
+    <a href="#all/overview" class="mr-4 flex items-center gap-2 text-section text-chrome-ink" data-icon="all">Atrium</a>
+    <label class="hidden h-8 w-full max-w-md items-center gap-2 rounded-control bg-chrome-field px-3 focus-within:outline-2 focus-within:outline-chrome-ink sm:flex" data-icon="search"><input id="find" type="search" class="w-full bg-transparent text-body text-chrome-ink outline-none placeholder:text-chrome-muted" placeholder="Search VMs and servers" aria-label="Search VMs and servers" autocomplete="off"></label>
+    <div class="ml-auto flex items-center gap-1">
+      <button id="new-vm" class="chrome-btn ring-1 ring-chrome-muted ring-inset" data-icon="plus">New VM</button>
+      <button id="theme" class="chrome-btn px-2" data-icon="theme" aria-label="Light or dark" title="Light or dark"></button>
+      <button id="sign-out" class="chrome-btn">Sign Out</button>
     </div>
   </header>
-  <main id="servers" class="grid gap-8"></main>
+  <div class="relative flex min-h-0 flex-1">
+    <nav id="side" class="absolute inset-y-0 left-0 z-10 hidden w-64 shrink-0 flex-col border-r border-line bg-side data-open:flex data-open:shadow-xl lg:static lg:flex lg:data-open:shadow-none" aria-label="Servers and VMs">
+      <div class="flex h-10 shrink-0 items-center border-b border-line pr-2 pl-4 text-help font-semibold">Servers<button id="add-server" class="btn btn-plain btn-icon ml-auto" data-icon="plus" aria-label="Add a server" title="Add a server"></button></div>
+      <div id="tree" class="min-h-0 flex-1 overflow-y-auto p-2"></div>
+    </nav>
+    <main id="main" class="flex min-h-0 min-w-0 flex-1 flex-col"></main>
+  </div>
 </div>
-<template id="server">
-  <section class="server group/server">
-    <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-      <h2 class="server-name text-heading wrap-anywhere"></h2>
-      <span class="server-address hint"></span>
-      <div class="ml-auto flex gap-2">
-        <button class="remove-server btn btn-plain">Remove…</button>
-        <button class="new-vm btn">New VM…</button>
-      </div>
-    </div>
-    <p class="offline banner mb-3" role="status" hidden></p>
-    <div class="loading card grid divide-y divide-line" role="status" aria-label="Loading the VMs">
-      <div class="flex h-14 animate-pulse items-center gap-4 px-4"><span class="h-4 w-48 rounded-control bg-selected"></span><span class="ml-auto h-8 w-64 rounded-control bg-selected"></span></div>
-      <div class="flex h-14 animate-pulse items-center gap-4 px-4"><span class="h-4 w-32 rounded-control bg-selected"></span><span class="ml-auto h-8 w-64 rounded-control bg-selected"></span></div>
-    </div>
-    <div class="list card group-data-stale/server:opacity-60" hidden>
-      <div class="vm-row hint hidden border-b border-line py-2 xl:grid" aria-hidden="true"><span>Name</span><span>State</span><span>CPU</span><span>Memory</span><span>Network</span></div>
-      <ul class="vms divide-y divide-line"></ul>
-    </div>
-    <div class="empty card grid justify-items-center gap-2 p-8 text-center" hidden>
-      <h3 class="text-section">There are no VMs on this Mac yet</h3>
-      <p class="text-muted">Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list.</p>
-      <button class="new-vm btn btn-primary mt-2">New VM…</button>
-    </div>
-  </section>
-</template>
-<template id="row">
-  <li class="vm-row min-h-14 py-2">
-    <div class="min-w-0">
-      <h3 class="name font-medium wrap-anywhere"></h3>
-      <p class="error problem" role="alert"></p>
-    </div>
-    <div class="flex justify-end gap-2 xl:order-last">
-      <a class="open-view btn" target="_blank" rel="noopener"></a>
-      <button class="stop btn">Stop</button>
-      <button class="start btn btn-primary">Start</button>
-      <a class="open-settings btn">Settings</a>
-      <button class="more btn btn-icon" data-icon="more" title="More"></button>
-      <div class="menu" popover>
-        <a class="menu-screen menu-item" target="_blank" rel="noopener">Screen</a>
-        <a class="menu-console menu-item" target="_blank" rel="noopener">Console</a>
-        <div class="force-apart mx-3 my-1 border-t border-line"></div>
-        <button class="force menu-item menu-danger">Force Stop…</button>
-      </div>
-    </div>
-    <div class="facts col-span-full flex flex-wrap gap-x-4 gap-y-1 xl:contents">
-      <div><p class="state"><span class="alert" data-icon="alert"></span><span class="word"></span></p><p class="state-more hint"></p></div>
-      <div class="tabular-nums"><p class="cpus"></p><p class="cpus-more hint"></p></div>
-      <div class="tabular-nums"><p class="memory"></p><p class="memory-more hint"></p></div>
-      <div class="tabular-nums"><p class="network wrap-anywhere"></p></div>
-    </div>
-  </li>
-</template>
+<div id="menu" class="menu" popover></div>
 <dialog id="adding" class="dialog max-w-md" aria-labelledby="adding-title">
   <h2 id="adding-title" class="text-heading">Add a server</h2>
   <form id="adding-form" class="form mt-2 grid gap-3">
@@ -116,8 +74,12 @@
   </form>
 </dialog>
 <dialog id="making" class="dialog max-w-xl" aria-labelledby="making-title">
-  <h2 id="making-title" class="text-heading wrap-anywhere"></h2>
+  <h2 id="making-title" class="text-heading">New VM</h2>
   <form id="making-form" class="form mt-4 grid gap-3">
+    <div class="grid gap-1">
+      <label for="new-server" class="label">Server</label>
+      <select id="new-server" class="field"></select>
+    </div>
     <div class="grid gap-1">
       <label for="new-name" class="label">Name</label>
       <input id="new-name" class="field" maxlength="100" required autocomplete="off">

@@ -6,7 +6,7 @@
 @source inline("bg-vm-{blue,orange,green,purple,pink,teal,indigo,yellow,brown,mint,cyan}");
 
 /* Every colour, size of text and radius there is: Tailwind's own are taken away, so a page cannot
-   use one that is not here. Colours are named for what they are for; the dark ones are below.
+   use one that is not here. Colours are named for what they are for, and say the light one and the dark one.
    Spacing is Tailwind's, in steps of 1, 2, 3, 4, 6 and 8 (4 to 32 px). */
 @theme {
   --font-sans: system-ui, sans-serif;
@@ -27,39 +27,48 @@
   --text-help--line-height: 1.25rem;
 
   --radius-*: initial;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --radius-dialog: 16px;
+  --radius-control: 4px;
+  --radius-card: 6px;
+  --radius-dialog: 8px;
 
   --container-page: 1200px;
   --container-detail: 768px;
 
   --color-*: initial;
-  --color-canvas: oklch(96.7% 0.001 286.375);
-  --color-surface: #fff;
-  --color-control: #fff;
-  --color-control-hover: oklch(98.5% 0 none);
-  --color-selected: oklch(14.1% 0.005 285.823 / 8%);
-  --color-ink: oklch(21% 0.006 285.885);
-  --color-muted: oklch(44.2% 0.017 285.786);
-  --color-placeholder: oklch(55.2% 0.016 285.938);
+  --color-canvas: light-dark(oklch(96.7% 0.001 286.375), oklch(14.1% 0.005 285.823));
+  --color-surface: light-dark(#fff, oklch(21% 0.006 285.885));
+  --color-control: light-dark(#fff, oklch(27.4% 0.006 286.033));
+  --color-control-hover: light-dark(oklch(98.5% 0 none), oklch(37% 0.013 285.805));
+  --color-selected: light-dark(oklch(14.1% 0.005 285.823 / 8%), oklch(100% 0 none / 12%));
+  --color-ink: light-dark(oklch(21% 0.006 285.885), oklch(96.7% 0.001 286.375));
+  --color-muted: light-dark(oklch(44.2% 0.017 285.786), oklch(70.5% 0.015 286.067));
+  --color-placeholder: light-dark(oklch(55.2% 0.016 285.938), oklch(70.5% 0.015 286.067));
   --color-border: oklch(55.2% 0.016 285.938);
-  --color-line: oklch(14.1% 0.005 285.823 / 12%);
+  --color-line: light-dark(oklch(14.1% 0.005 285.823 / 12%), oklch(100% 0 none / 14%));
   --color-scrim: oklch(14.1% 0.005 285.823 / 45%);
   --color-primary: oklch(54.6% 0.245 262.881);
-  --color-primary-hover: oklch(48.8% 0.243 264.376);
+  --color-primary-hover: light-dark(oklch(48.8% 0.243 264.376), oklch(48.8% 0.243 264.376));
   --color-on-solid: #fff;
-  --color-link: oklch(48.8% 0.243 264.376);
-  --color-success: oklch(52.7% 0.154 150.069);
-  --color-success-mark: oklch(62.7% 0.194 149.214);
-  --color-warning: oklch(55.5% 0.163 48.998);
-  --color-warning-mark: oklch(66.6% 0.179 58.318);
-  --color-warning-surface: oklch(98.7% 0.022 95.277);
-  --color-danger: oklch(50.5% 0.213 27.518);
+  --color-link: light-dark(oklch(48.8% 0.243 264.376), oklch(70.7% 0.165 254.624));
+  --color-success: light-dark(oklch(52.7% 0.154 150.069), oklch(79.2% 0.209 151.711));
+  --color-success-mark: light-dark(oklch(62.7% 0.194 149.214), oklch(72.3% 0.219 149.579));
+  --color-warning: light-dark(oklch(55.5% 0.163 48.998), oklch(82.8% 0.189 84.429));
+  --color-warning-mark: light-dark(oklch(66.6% 0.179 58.318), oklch(76.9% 0.188 70.08));
+  --color-warning-surface: light-dark(oklch(98.7% 0.022 95.277), oklch(27.9% 0.077 45.635 / 50%));
+  --color-danger: light-dark(oklch(50.5% 0.213 27.518), oklch(70.4% 0.191 22.216));
   --color-danger-solid: oklch(57.7% 0.245 27.325);
   --color-danger-solid-hover: oklch(50.5% 0.213 27.518);
-  --color-idle-mark: oklch(55.2% 0.016 285.938);
+  --color-idle-mark: light-dark(oklch(55.2% 0.016 285.938), oklch(70.5% 0.015 286.067));
   --color-glass: #000;
+  /* The bar over everything, the tree beside it, and the heads and rows of tables. */
+  --color-chrome: light-dark(oklch(27% 0.035 255), oklch(18% 0.018 255));
+  --color-chrome-ink: oklch(97% 0.005 255);
+  --color-chrome-muted: oklch(80% 0.02 255);
+  --color-chrome-field: oklch(100% 0 none / 12%);
+  --color-side: light-dark(#fff, oklch(18.5% 0.007 285));
+  --color-head: light-dark(oklch(97.6% 0.002 286), oklch(24.5% 0.007 285));
+  --color-hover: light-dark(oklch(14.1% 0.005 285.823 / 4%), oklch(100% 0 none / 6%));
+  --color-here: light-dark(oklch(54.6% 0.245 262.881 / 6%), oklch(54.6% 0.245 262.881 / 32%));
 
   /* limina's own for the VMs, to tell them apart. Not for anything else. */
   --color-vm-blue: #0a84ff;
@@ -75,33 +84,11 @@
   --color-vm-cyan: #32a5dc;
 }
 
-@layer theme {
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --color-canvas: oklch(14.1% 0.005 285.823);
-      --color-surface: oklch(21% 0.006 285.885);
-      --color-control: oklch(27.4% 0.006 286.033);
-      --color-control-hover: oklch(37% 0.013 285.805);
-      --color-selected: oklch(100% 0 none / 12%);
-      --color-ink: oklch(96.7% 0.001 286.375);
-      --color-muted: oklch(70.5% 0.015 286.067);
-      --color-placeholder: oklch(70.5% 0.015 286.067);
-      --color-line: oklch(100% 0 none / 14%);
-      --color-primary-hover: oklch(48.8% 0.243 264.376);
-      --color-link: oklch(70.7% 0.165 254.624);
-      --color-success: oklch(79.2% 0.209 151.711);
-      --color-success-mark: oklch(72.3% 0.219 149.579);
-      --color-warning: oklch(82.8% 0.189 84.429);
-      --color-warning-mark: oklch(76.9% 0.188 70.08);
-      --color-warning-surface: oklch(27.9% 0.077 45.635 / 50%);
-      --color-danger: oklch(70.4% 0.191 22.216);
-      --color-idle-mark: oklch(70.5% 0.015 286.067);
-    }
-  }
-}
-
 @layer base {
+  /* The system's, unless one was chosen here. */
   :root { color-scheme: light dark; }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
   body { @apply bg-canvas text-body text-ink; }
   a { @apply text-link; }
   code { @apply rounded-control bg-selected px-1 font-mono text-help; }
@@ -148,10 +135,27 @@
   /* The top bar of Settings, Console and Screen. */
   .bar { @apply flex min-h-12 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-surface px-4 py-2; }
 
-  /* A VM in the list: in columns where there is room for them, else its name over the rest. */
-  .vm-row {
-    @apply grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 xl:grid-cols-[minmax(0,1fr)_11rem_7rem_8rem_9rem_17rem];
-  }
+  .chrome-btn { @apply inline-flex h-8 cursor-pointer items-center gap-2 rounded-control px-3 font-medium whitespace-nowrap text-chrome-ink hover:bg-chrome-field focus-visible:outline-chrome-ink; }
+
+  /* A server or a VM in the tree. */
+  .node { @apply flex h-8 w-full items-center rounded-control text-help text-ink hover:bg-hover has-[[aria-current]]:bg-here has-[[aria-current]]:font-medium; }
+  .node a { @apply flex h-full min-w-0 flex-1 items-center gap-2 pr-2 text-ink; }
+
+  .tab { @apply -mb-px border-b-2 border-transparent px-3 py-2 font-medium whitespace-nowrap text-muted hover:text-ink focus-visible:-outline-offset-2 aria-[current]:border-primary aria-[current]:text-ink; }
+
+  .panel { @apply min-w-0 rounded-card bg-surface ring-1 ring-line; }
+  .panel-title { @apply flex min-h-10 items-center gap-2 border-b border-line px-4 text-body font-semibold; }
+
+  .table { @apply w-full border-collapse text-help tabular-nums; }
+  .table th { @apply h-8 border-b border-line bg-head px-3 text-left font-medium whitespace-nowrap text-muted; }
+  .table td { @apply h-10 border-b border-line px-3 py-1 whitespace-nowrap; }
+  .table tbody tr { @apply hover:bg-hover; }
+  .table tbody tr:last-child td { @apply border-b-0; }
+  .table tr[aria-selected="true"] { @apply bg-here; }
+
+  .meter { @apply h-2 overflow-hidden rounded-full bg-selected; }
+  .meter > i { @apply block h-full rounded-full bg-primary; }
+  .meter > .nearly { @apply bg-warning-mark; }
 
   /* A setting: its name, its control, and under that what it is for. */
   .setting { @apply grid items-start gap-x-4 gap-y-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]; }
@@ -171,13 +175,27 @@
   .state[data-state="paused-disk-full"] { @apply text-warning; }
 }
 
-/* The console over the whole page. In no layer, so that it goes before the page's utilities. Its bar
-   is a few buttons in the corner, which go while the pointer is still, and stay, with the reason,
-   while there is nothing live to look at. */
+/* A page that is a tab of the main one: what that has around it already is not shown twice. In no
+   layer, as what follows, so that it goes before the page's utilities. */
+.framed {
+  .alone { @apply hidden; }
+  .bar { @apply min-h-0; }
+}
+
+/* A small picture of the console, in a VM's summary. */
+.preview {
+  .bar, .under { @apply hidden; }
+}
+
+/* The console over the whole page. Its bar is a few buttons in the corner, which go while the pointer
+   is still, and stay, with the reason, while there is nothing live to look at. */
 .expanded {
   .bar { @apply fixed top-2 right-2 z-10 max-w-[calc(100vw-16px)] rounded-card border border-line py-2 transition-opacity; }
-  .bar > :is(a, h1), &.live #status, #settings, #room > .hint { @apply hidden; }
-  #room { @apply bg-glass p-0; }
-  #screen { @apply rounded-none p-0; }
+  .bar > :is(a, h1), &.live #status, #settings, .under { @apply hidden; }
   &.still.live .bar:not(:has(:focus-visible)) { @apply pointer-events-none opacity-0; }
 }
+:is(.framed, .preview, .expanded) {
+  #room { @apply bg-glass p-0; }
+  #screen { @apply rounded-none p-0; }
+}
+.over-all { @apply fixed inset-0 z-50 h-full w-full; }

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<base target="_top">
 <title>Screen – Atrium</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/common.js" defer></script>
@@ -10,11 +11,11 @@
 </head>
 <body class="flex h-dvh flex-col">
 <header class="bar">
-  <a class="btn btn-plain" href="/" data-icon="back">VMs</a>
-  <h1 id="name" class="text-title wrap-anywhere">Screen</h1>
+  <a class="alone btn btn-plain" href="/" data-icon="back">VMs</a>
+  <h1 id="name" class="alone text-title wrap-anywhere">Screen</h1>
   <p id="status" class="hint min-w-0 flex-1" role="status">Connecting…</p>
   <div class="flex gap-2">
-    <a id="settings" class="btn">Settings</a>
+    <a id="settings" class="alone btn">Settings</a>
     <button id="control" class="btn" disabled>Use Keyboard and Mouse…</button>
   </div>
 </header>

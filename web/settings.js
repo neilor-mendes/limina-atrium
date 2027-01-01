@@ -250,7 +250,7 @@ function deletion() {
     try {
       await call("POST", vm.path("delete"));
       shown = null;
-      location.href = "/";
+      top.location.href = "/";
     } catch (e) {
       fail(e);
     }
@@ -474,6 +474,7 @@ function fail(e) {
   if (e instanceof SignedOut) {
     const link = element("a", "", "Sign in");
     link.href = "/";
+    link.target = "_top";
     link.target = "_blank";
     at.replaceChildren("You are signed out. ", link, " in another tab: what you changed here is kept.");
   } else at.textContent = why(e);
@@ -534,14 +535,17 @@ async function load() {
 }
 $("revert").onclick = load;
 
-$("back").onclick = async (event) => {
-  if (!isDirty()) return;
-  event.preventDefault();
+// Whether the page may be left: what is not saved is asked about first. The main page asks this too.
+async function mayLeave() {
+  if (!isDirty()) return true;
   const answer = await ask(`Save the changes to ${$("name").textContent}?`, "If you don't save, your changes are lost.", "Save", { other: "Don't Save" });
-  if (answer === "other" || (answer === "yes" && (await save()))) {
-    shown = null;
-    location.href = "/";
-  }
+  if (answer !== "other" && !(answer === "yes" && (await save()))) return false;
+  shown = null;
+  return true;
+}
+$("back").onclick = async (event) => {
+  event.preventDefault();
+  if (await mayLeave()) location.href = "/";
 };
 addEventListener("beforeunload", (event) => isDirty() && event.preventDefault());
 

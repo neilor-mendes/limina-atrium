@@ -7,16 +7,19 @@ const RETRY_MS = 2000;
 // 80 by 24 is what a guest takes a serial line for: it has no way to be told another size.
 const term = new Terminal({ cols: 80, rows: 24, scrollback: 5000, disableStdin: true, fontSize: 14 });
 term.open($("screen"));
-$("settings").href = $("to-serial").href = vm.page("settings");
-$("to-serial").hash = "display";
+$("settings").href = vm.page("settings");
+$("to-serial").href = vm.page("settings", "display");
 
 const expanded = () => document.body.classList.contains("expanded");
+// Nothing but the terminal, for the picture of it in a VM's summary.
+const preview = new URLSearchParams(location.search).has("preview");
+if (preview) document.body.classList.add("preview");
 
 // As large as there is room for, and within reason while there is a page around it. What is taken
-// off is the space around the terminal, its scroll bar and the line under it.
+// off is the space around the terminal, its scroll bar.
 function fit() {
   const room = $("room").getBoundingClientRect();
-  const [beside, above, least, most] = expanded() ? [32, 0, 8, 200] : [64, 88, 12, 20];
+  const [beside, above, least, most] = preview ? [20, 0, 3, 20] : expanded() || framed ? [32, 0, 8, 200] : [64, 56, 12, 20];
   const fits = (size) => {
     term.options.fontSize = size;
     const text = document.querySelector(".xterm-screen").getBoundingClientRect();
@@ -46,6 +49,8 @@ addEventListener("pointerdown", stir);
 
 function expand(on) {
   document.body.classList.toggle("expanded", on);
+  // As a tab, it has to come out over the page it is in.
+  window.frameElement?.classList.toggle("over-all", on);
   $("expand").textContent = on ? "Collapse" : "Expand";
   fit();
   stir();

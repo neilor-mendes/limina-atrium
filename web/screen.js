@@ -4,7 +4,7 @@
 const vm = here();
 const RETRY_MS = 2000;
 const glass = $("glass");
-$("settings").href = `${vm.page("settings")}#display`;
+$("settings").href = vm.page("settings", "display");
 
 // Where a key sits, in the browser's words and in Linux's. The guest decides what it types.
 const KEYS = {

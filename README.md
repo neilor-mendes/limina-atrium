@@ -146,9 +146,18 @@ a key may use everything in that folder, so keep only installers there.
 **Move to Trash**, in Settings, deletes a stopped VM with the disks in its folder. Put it back from
 the Trash on the Mac. Disk images elsewhere are not touched.
 
+## The page
+
+On the left are the servers and their VMs, and on the right what is chosen there, in tabs. A server
+has its VMs, which can be picked to start or stop several, and its installer images; a VM has its
+summary, **Console**, **Screen** and **Settings**. The address in the browser names the tab, so it
+can be kept or sent. **+** over the servers adds one.
+
+What a server's VMs use is the sum of what limina measures of each: it is not all that Mac is doing.
+
 ## Settings and drives
 
-Settings is a page laid out as limina's own Settings window, with the same settings. Nothing is
+Settings is a tab laid out as limina's own Settings window, with the same settings. Nothing is
 written until **Save**, the disks included.
 
 - A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.

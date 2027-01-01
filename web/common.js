@@ -4,6 +4,15 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Light or dark, where that was chosen and not left to the system. The tabs are told by `storage`.
+const theme = () => (document.documentElement.dataset.theme = localStorage.getItem("theme") || "");
+theme();
+addEventListener("storage", theme);
+
+// A tab of the main page, and not a page of its own.
+const framed = window !== top;
+if (framed) document.body.classList.add("framed");
+
 class SignedOut extends Error {}
 
 async function call(method, path, body) {
@@ -27,17 +36,22 @@ const gb = (bytes) => (bytes < 2 ** 30 ? `${Math.round(bytes / 2 ** 20)} MB` : `
 // Where the VMs of a server are asked for: this one's own, or those of another it passes requests on to.
 const vmsOf = (server) => (server ? `/api/servers/${encodeURIComponent(server)}/vms` : "/api/vms");
 
+// The address of a VM's tab in the main page, and there of a section of its settings.
+const tabOf = (server, id, tab, section) => `/#vm/${[server || "here", id, tab, ...(section ? [section] : [])].map(encodeURIComponent).join("/")}`;
+
 // The VM a page of its own is for, as its address says.
 function here() {
   const query = new URLSearchParams(location.search);
   const id = query.get("vm") || "";
   const list = vmsOf(query.get("server"));
-  return { id, list, path: (verb) => `${list}/${encodeURIComponent(id)}/${verb}`, page: (name) => `/${name}${location.search}` };
+  return { id, list, path: (verb) => `${list}/${encodeURIComponent(id)}/${verb}`, page: (tab, section) => tabOf(query.get("server"), id, tab, section) };
 }
 
 const ICONS = {
+  all: "M2 13.5V6l6-3.5L14 6v7.5z M6 13.5V9h4v4.5",
   alert: "M8 2.5 14.5 13.5h-13z M8 6.5v3.2 M8 11.6v.1",
   back: "M9.5 3.5 5 8l4.5 4.5",
+  check: "M3.5 8.5l3 3 6-7",
   copy: "M5.5 5.5h7v7h-7z M3.5 10.5v-7h7",
   cd: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
   cpu: "M4.5 4.5h7v7h-7z M6.5 2v2.5 M9.5 2v2.5 M6.5 11.5V14 M9.5 11.5V14 M2 6.5h2.5 M2 9.5h2.5 M11.5 6.5H14 M11.5 9.5H14",
@@ -45,16 +59,25 @@ const ICONS = {
   display: "M2 3h12v8H2z M6 13.5h4 M8 11v2.5",
   down: "M4 6.5 8 10.5l4-4",
   general: "M2.5 3.5h11v9h-11z M5 6.5h6 M5 9.5h4",
+  menu: "M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11",
   more: "M3.5 8v.1 M8 8v.1 M12.5 8v.1",
   network: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c-4 4-4 8 0 12 M8 2c4 4 4 8 0 12",
+  play: "M5 3l8 5-8 5z",
+  plus: "M8 3v10 M3 8h10",
+  right: "M6.5 4l4 4-4 4",
+  search: "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z M10.5 10.5 14 14",
+  server: "M2.5 3h11v4h-11z M2.5 9h11v4h-11z M5 5v.1 M5 11v.1",
   shield: "M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z",
   sliders: "M2.5 5h6 M11.5 5h2 M10 3.5v3 M2.5 11h2 M7.5 11h6 M6 9.5v3",
+  stop: "M4 4h8v8H4z",
+  term: "M2 3h12v10H2z M4.5 6l2 2-2 2 M8 10h3",
+  theme: "M8 2a6 6 0 1 0 0 12z M8 2a6 6 0 0 1 0 12",
   up: "M4 9.5 8 5.5l4 4",
 };
 
-function icon(name) {
+function icon(name, classes = "") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [key, value] of Object.entries({ viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": name === "more" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "icon" })) svg.setAttribute(key, value);
+  for (const [key, value] of Object.entries({ viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": name === "more" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: `icon ${classes}` })) svg.setAttribute(key, value);
   const path = document.createElementNS(svg.namespaceURI, "path");
   path.setAttribute("d", ICONS[name]);
   svg.append(path);
