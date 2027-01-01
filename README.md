@@ -176,6 +176,8 @@ together, from what limina records while they run. **Suspend** writes a VM's ses
 its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
 woken again.
 
+The button at the left of the top bar hides the servers and VMs, for more room, and shows them again.
+
 **Recent tasks**, at the bottom, has the last 200 things asked through this Atrium, of other servers'
 VMs too, with the key that asked and what came of them. What is asked in limina itself is not there.
 It is kept in `atrium.db`, a SQLite file beside the keys.

@@ -34,7 +34,7 @@
 </main>
 <div id="center" class="flex h-dvh flex-col overflow-hidden" hidden>
   <header class="flex h-12 shrink-0 items-center gap-2 bg-chrome px-3 text-chrome-ink">
-    <button id="side-toggle" class="chrome-btn px-2 lg:hidden" data-icon="menu" aria-label="Servers and VMs" aria-controls="side" aria-expanded="false"></button>
+    <button id="side-toggle" class="chrome-btn px-2" data-icon="menu" aria-label="Servers and VMs" aria-controls="side" aria-expanded="false"></button>
     <a href="#all/overview" class="mr-4 flex items-center gap-2 text-section text-chrome-ink"><img src="/logo.svg" alt="" class="size-5">Atrium</a>
     <label class="hidden h-8 w-full max-w-md items-center gap-2 rounded-control bg-chrome-field px-3 focus-within:outline-2 focus-within:outline-chrome-ink sm:flex" data-icon="search"><input id="find" type="search" class="w-full bg-transparent text-body text-chrome-ink outline-none placeholder:text-chrome-muted" placeholder="Search VMs and servers" aria-label="Search VMs and servers" autocomplete="off"></label>
     <div class="ml-auto flex items-center gap-1">
@@ -44,7 +44,7 @@
     </div>
   </header>
   <div class="relative flex min-h-0 flex-1">
-    <nav id="side" class="absolute inset-y-0 left-0 z-10 hidden w-64 shrink-0 flex-col border-r border-line bg-side data-open:flex data-open:shadow-xl lg:static lg:flex lg:data-open:shadow-none" aria-label="Servers and VMs">
+    <nav id="side" class="absolute inset-y-0 left-0 z-10 hidden w-64 shrink-0 flex-col border-r border-line bg-side data-open:flex data-open:shadow-xl lg:static lg:data-open:shadow-none" aria-label="Servers and VMs">
       <div class="flex h-10 shrink-0 items-center border-b border-line pr-2 pl-4 text-help font-semibold">Servers<button id="add-server" class="btn btn-plain btn-icon ml-auto" data-icon="plus" aria-label="Add a server" title="Add a server"></button></div>
       <div id="tree" class="min-h-0 flex-1 overflow-y-auto p-2"></div>
     </nav>

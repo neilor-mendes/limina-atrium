@@ -287,11 +287,31 @@ function draw() {
   drawTasks();
 }
 
-function side(open) {
-  $("side").toggleAttribute("data-open", open);
-  $("side-toggle").setAttribute("aria-expanded", String(open));
+// The servers and VMs: beside the page for as long as it is wanted there, or over a small one until
+// something is chosen. What is searched for is found in it, so it is there for that in any case.
+const wide = matchMedia("(width >= 64rem)");
+let sideShut = localStorage.getItem("side") === "shut";
+let sideOver = false;
+function side() {
+  const shown = Boolean(find) || (wide.matches ? !sideShut : sideOver);
+  $("side").toggleAttribute("data-open", shown);
+  $("side-toggle").setAttribute("aria-expanded", String(shown));
+  $("side-toggle").title = `${shown ? "Hide" : "Show"} the servers and VMs`;
 }
-$("side-toggle").onclick = () => side(!$("side").hasAttribute("data-open"));
+$("side-toggle").onclick = () => {
+  const show = !$("side").hasAttribute("data-open");
+  if (wide.matches) {
+    sideShut = !show;
+    localStorage.setItem("side", show ? "open" : "shut");
+  } else sideOver = show;
+  if (!show && find) {
+    $("find").value = find = "";
+    draw();
+  }
+  side();
+};
+wide.onchange = side;
+side();
 
 // Settings that are not saved are asked about before their tab goes.
 let leaving = false;
@@ -313,13 +333,15 @@ addEventListener("hashchange", async () => {
   }
   hash = to;
   route = routeOf(hash);
-  side(false);
+  sideOver = false;
+  side();
   $("menu").hidePopover();
   draw();
 });
 
 $("find").oninput = () => {
   find = $("find").value.trim().toLowerCase();
+  side();
   draw();
 };
 // Enter goes to the first that is found.
