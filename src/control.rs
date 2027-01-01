@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
 use crate::limina::{self, State, Vm};
-use crate::settings::{self, Change, Mac, SerialConsole, Settings};
+use crate::mac::Mac;
+use crate::settings::{self, Change, Drive, SerialConsole, Settings};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 
@@ -146,7 +147,7 @@ impl Control {
         let there = library.ancestors().find(|p| p.is_dir());
         Ok(Means {
             images: self.images()?,
-            mac: settings::mac(there.unwrap_or(&library)),
+            mac: Mac::now(there.unwrap_or(&library)),
         })
     }
 
@@ -222,22 +223,23 @@ impl Control {
         window: bool,
         cdrom: Option<PathBuf>,
     ) -> Result<(), Refusal> {
-        let set = Change::Set {
-            name: None,
+        let now = settings::read(path)?;
+        // The blank disk, and then the installer.
+        let drives = cdrom.map(|path| {
+            let disks = (0..now.disks.len()).map(|index| Drive::Disk { index, size: None });
+            disks.chain([Drive::AttachCdrom { path }]).collect()
+        });
+        let change = Change {
             cpus: Some(cpus),
             memory: Some(memory),
             // The installer on the serial line too, for a limina that gives it no screen.
             serial_console: (!window).then_some(SerialConsole::Only),
             window: Some(window),
             screen: Some(!window),
-            ssh_port: None,
+            drives,
+            ..Change::default()
         };
-        let cdrom = cdrom.map(|path| Change::AttachCdrom { path });
-        for change in [Some(set), cdrom].into_iter().flatten() {
-            let revision = settings::read(path)?.revision;
-            settings::change(path, &revision, change, self.firmware().as_deref())?;
-        }
-        Ok(())
+        settings::change(path, &now.revision, change, self.firmware().as_deref())
     }
 
     /// Move a stopped VM to the Trash, with the disks in its folder.
@@ -280,7 +282,7 @@ impl Control {
         Ok(settings::read(&self.find(id)?.path)?)
     }
 
-    /// Make one change to a VM's definition or drives, and answer it as it is after.
+    /// Save a change to a VM's definition and drives, and answer it as it is after.
     pub fn change(&self, id: &str, revision: &str, change: Change) -> Result<Settings, Refusal> {
         let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
         let path = self.find(id)?.path;

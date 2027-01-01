@@ -2,41 +2,171 @@
 @import "tailwindcss" source(none);
 @source "./*.html";
 @source "./*.js";
+/* The name of a VM's colour is put together in settings.js. */
+@source inline("bg-vm-{blue,orange,green,purple,pink,teal,indigo,yellow,brown,mint,cyan}");
 
+/* Every colour, size of text and radius there is: Tailwind's own are taken away, so a page cannot
+   use one that is not here. Colours are named for what they are for; the dark ones are below.
+   Spacing is Tailwind's, in steps of 1, 2, 3, 4, 6 and 8 (4 to 32 px). */
 @theme {
   --font-sans: system-ui, sans-serif;
+
+  --text-*: initial;
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-title--font-weight: 600;
+  --text-heading: 1.125rem;
+  --text-heading--line-height: 1.75rem;
+  --text-heading--font-weight: 600;
+  --text-section: 1rem;
+  --text-section--line-height: 1.5rem;
+  --text-section--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-help: 0.8125rem;
+  --text-help--line-height: 1.25rem;
+
+  --radius-*: initial;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-dialog: 16px;
+
+  --container-page: 1200px;
+  --container-detail: 768px;
+
+  --color-*: initial;
+  --color-canvas: oklch(96.7% 0.001 286.375);
+  --color-surface: #fff;
+  --color-control: #fff;
+  --color-control-hover: oklch(98.5% 0 none);
+  --color-selected: oklch(14.1% 0.005 285.823 / 8%);
+  --color-ink: oklch(21% 0.006 285.885);
+  --color-muted: oklch(44.2% 0.017 285.786);
+  --color-placeholder: oklch(55.2% 0.016 285.938);
+  --color-border: oklch(55.2% 0.016 285.938);
+  --color-line: oklch(14.1% 0.005 285.823 / 12%);
+  --color-scrim: oklch(14.1% 0.005 285.823 / 45%);
+  --color-primary: oklch(54.6% 0.245 262.881);
+  --color-primary-hover: oklch(48.8% 0.243 264.376);
+  --color-on-solid: #fff;
+  --color-link: oklch(48.8% 0.243 264.376);
+  --color-success: oklch(52.7% 0.154 150.069);
+  --color-success-mark: oklch(62.7% 0.194 149.214);
+  --color-warning: oklch(55.5% 0.163 48.998);
+  --color-warning-mark: oklch(66.6% 0.179 58.318);
+  --color-warning-surface: oklch(98.7% 0.022 95.277);
+  --color-danger: oklch(50.5% 0.213 27.518);
+  --color-danger-solid: oklch(57.7% 0.245 27.325);
+  --color-danger-solid-hover: oklch(50.5% 0.213 27.518);
+  --color-idle-mark: oklch(55.2% 0.016 285.938);
+  --color-glass: #000;
+
+  /* limina's own for the VMs, to tell them apart. Not for anything else. */
+  --color-vm-blue: #0a84ff;
+  --color-vm-orange: #ff9500;
+  --color-vm-green: #30b152;
+  --color-vm-purple: #af52de;
+  --color-vm-pink: #ff2d55;
+  --color-vm-teal: #30a5b5;
+  --color-vm-indigo: #5856d6;
+  --color-vm-yellow: #d6a400;
+  --color-vm-brown: #a2845e;
+  --color-vm-mint: #00b3a6;
+  --color-vm-cyan: #32a5dc;
+}
+
+@layer theme {
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --color-canvas: oklch(14.1% 0.005 285.823);
+      --color-surface: oklch(21% 0.006 285.885);
+      --color-control: oklch(27.4% 0.006 286.033);
+      --color-control-hover: oklch(37% 0.013 285.805);
+      --color-selected: oklch(100% 0 none / 12%);
+      --color-ink: oklch(96.7% 0.001 286.375);
+      --color-muted: oklch(70.5% 0.015 286.067);
+      --color-placeholder: oklch(70.5% 0.015 286.067);
+      --color-line: oklch(100% 0 none / 14%);
+      --color-primary-hover: oklch(48.8% 0.243 264.376);
+      --color-link: oklch(70.7% 0.165 254.624);
+      --color-success: oklch(79.2% 0.209 151.711);
+      --color-success-mark: oklch(72.3% 0.219 149.579);
+      --color-warning: oklch(82.8% 0.189 84.429);
+      --color-warning-mark: oklch(76.9% 0.188 70.08);
+      --color-warning-surface: oklch(27.9% 0.077 45.635 / 50%);
+      --color-danger: oklch(70.4% 0.191 22.216);
+      --color-idle-mark: oklch(70.5% 0.015 286.067);
+    }
+  }
 }
 
 @layer base {
   :root { color-scheme: light dark; }
-  body { @apply bg-zinc-100 text-zinc-900 text-[15px] dark:bg-zinc-950 dark:text-zinc-100; }
-  code { @apply rounded bg-zinc-500/10 px-1 py-0.5 text-[13px]; }
-  :focus-visible { @apply outline-2 outline-offset-2 outline-blue-600 dark:outline-blue-400; }
+  body { @apply bg-canvas text-body text-ink; }
+  a { @apply text-link; }
+  code { @apply rounded-control bg-selected px-1 font-mono text-help; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-link; }
 }
 
 /* What more than one page or place has. Everything else is utilities, in the pages. */
 @layer components {
+  /* Controls are 32 px high in lists, bars and the Settings page's rows; `.form` makes them 36. */
   .btn {
-    @apply inline-flex cursor-pointer items-center justify-center rounded-lg bg-white px-3.5 py-1.5 font-medium whitespace-nowrap shadow-xs ring-1 ring-zinc-300 ring-inset
-      hover:bg-zinc-50 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-white
-      dark:bg-zinc-800 dark:ring-zinc-600 dark:hover:bg-zinc-700 dark:disabled:hover:bg-zinc-800;
+    @apply inline-flex h-8 cursor-pointer items-center justify-center gap-2 rounded-control bg-control px-3 text-body font-medium whitespace-nowrap text-ink ring-1 ring-border ring-inset
+      hover:bg-control-hover disabled:cursor-default disabled:opacity-50 disabled:hover:bg-control;
   }
-  .btn-primary {
-    @apply bg-blue-600 text-white ring-blue-600 hover:bg-blue-700 disabled:hover:bg-blue-600
-      dark:bg-blue-600 dark:ring-blue-600 dark:hover:bg-blue-500 dark:disabled:hover:bg-blue-600;
-  }
-  .btn-danger { @apply text-red-700 dark:text-red-400; }
+  .btn-primary { @apply bg-primary text-on-solid ring-primary hover:bg-primary-hover disabled:hover:bg-primary; }
+  .btn-danger { @apply text-danger; }
+  .btn-destroy { @apply bg-danger-solid text-on-solid ring-danger-solid hover:bg-danger-solid-hover; }
+  .btn-plain { @apply bg-transparent ring-0 hover:bg-selected disabled:hover:bg-transparent; }
+  .btn-icon { @apply w-8 px-0; }
   .field {
-    @apply w-full rounded-lg bg-white px-3 py-1.5 shadow-xs ring-1 ring-zinc-300 ring-inset placeholder:text-zinc-400 disabled:opacity-50
-      dark:bg-zinc-800 dark:ring-zinc-600 dark:placeholder:text-zinc-500;
+    @apply h-8 w-full rounded-control bg-control px-3 text-body ring-1 ring-border ring-inset placeholder:text-placeholder disabled:opacity-60;
   }
-  .check { @apply size-4 shrink-0 accent-blue-600 disabled:opacity-50; }
-  .card { @apply rounded-xl bg-white shadow-sm ring-1 ring-zinc-950/10 dark:bg-zinc-900 dark:ring-white/10; }
+  select.field { @apply pr-2 sm:w-auto; }
+  .form :is(.btn, .field) { @apply h-9; }
+  .check { @apply size-4 shrink-0 accent-primary disabled:opacity-50; }
+  .label { @apply font-medium; }
+  .hint { @apply text-help text-muted; }
+  .problem { @apply text-help wrap-anywhere whitespace-pre-wrap text-danger empty:hidden; }
+  .pending { @apply text-help text-warning empty:hidden; }
+  .banner { @apply rounded-control bg-warning-surface px-4 py-3 text-body text-ink ring-1 ring-warning-mark ring-inset; }
+  .card { @apply rounded-card bg-surface ring-1 ring-line; }
+  .icon { @apply size-4 shrink-0; }
+
   .dialog {
-    @apply m-auto max-h-[calc(100dvh-24px)] w-[calc(100vw-24px)] overflow-y-auto rounded-2xl bg-white p-6 text-zinc-900 shadow-xl ring-1 ring-zinc-950/10
-      backdrop:bg-zinc-950/40 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/10;
+    @apply m-auto max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] overflow-y-auto rounded-dialog bg-surface p-6 text-ink shadow-xl ring-1 ring-line backdrop:bg-scrim;
   }
-  .hint { @apply text-sm text-zinc-600 dark:text-zinc-400; }
-  .problem { @apply text-sm wrap-anywhere whitespace-pre-wrap text-red-700 empty:hidden dark:text-red-400; }
-  .banner { @apply rounded-lg bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 ring-1 ring-amber-300 ring-inset dark:bg-amber-950/50 dark:text-amber-200 dark:ring-amber-800; }
+  .dialog-actions { @apply mt-2 flex flex-wrap justify-end gap-2; }
+
+  .menu { @apply fixed m-0 min-w-48 rounded-card bg-surface p-1 text-ink shadow-xl ring-1 ring-line; }
+  .menu-item {
+    @apply flex h-8 w-full cursor-pointer items-center rounded-control px-3 text-left text-body whitespace-nowrap text-ink hover:bg-selected focus-visible:outline-offset-0 disabled:cursor-default disabled:opacity-50;
+  }
+  .menu-danger { @apply text-danger; }
+
+  /* The top bar of Settings, Console and Screen. */
+  .bar { @apply flex min-h-12 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line bg-surface px-4 py-2; }
+
+  /* A VM in the list: in columns where there is room for them, else its name over the rest. */
+  .vm-row {
+    @apply grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 xl:grid-cols-[minmax(0,1fr)_11rem_7rem_8rem_9rem_17rem];
+  }
+
+  /* A setting: its name, its control, and under that what it is for. */
+  .setting { @apply grid items-start gap-x-4 gap-y-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]; }
+  .setting > .label { @apply flex min-h-8 items-center; }
+  .setting .control { @apply flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1; }
+
+  /* What a VM is doing: a mark and a word. The colour is never the only thing that tells. */
+  .state { @apply inline-flex items-center gap-2 whitespace-nowrap; }
+  .state::before { @apply size-2.5 shrink-0 rounded-full bg-idle-mark content-['']; }
+  .state[data-state="running"]::before { @apply bg-success-mark; }
+  .state:is([data-state="suspended"], [data-state="parked"])::before { @apply bg-transparent ring-2 ring-success-mark ring-inset; }
+  .state:is([data-state="paused-disk-full"], [data-state="stopping"], [data-state="busy"])::before { @apply bg-warning-mark; }
+  .state .alert { @apply hidden; }
+  .state:is([data-state="error"], [data-state="paused-disk-full"]) { @apply before:hidden; }
+  .state:is([data-state="error"], [data-state="paused-disk-full"]) .alert { @apply inline; }
+  .state[data-state="error"] { @apply text-danger; }
+  .state[data-state="paused-disk-full"] { @apply text-warning; }
 }

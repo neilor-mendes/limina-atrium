@@ -5,24 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Screen – Atrium</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/common.js" defer></script>
 <script src="/screen.js" defer></script>
 </head>
-<body class="p-5">
-<header class="mb-4 flex flex-wrap items-center justify-between gap-4">
-  <div>
-    <h1 id="name" class="text-xl font-semibold wrap-anywhere">Screen</h1>
-    <p id="status" class="hint" role="status">Connecting…</p>
+<body class="flex h-dvh flex-col">
+<header class="bar">
+  <a class="btn btn-plain" href="/" data-icon="back">VMs</a>
+  <h1 id="name" class="text-title wrap-anywhere">Screen</h1>
+  <p id="status" class="hint min-w-0 flex-1" role="status">Connecting…</p>
+  <div class="flex gap-2">
+    <a id="settings" class="btn">Settings</a>
+    <button id="control" class="btn" disabled>Use Keyboard and Mouse…</button>
   </div>
-  <button id="control" class="btn" disabled>Use Keyboard and Mouse…</button>
 </header>
-<canvas id="glass" class="max-h-[calc(100dvh-110px)] max-w-full touch-none rounded bg-black" tabindex="0" aria-label="The VM's screen" width="0" height="0"></canvas>
-<dialog id="ask" class="dialog max-w-md">
-  <h2 class="text-lg font-semibold">Use this VM's keyboard and mouse?</h2>
-  <p class="mt-2 mb-6 text-zinc-700 dark:text-zinc-300">What you type and click here goes to the guest, also while someone uses it at the Mac. While this is on, other programs you run on the Mac can do the same. It is turned off when you close this page.</p>
-  <form method="dialog" class="flex justify-end gap-2">
-    <button value="cancel" class="btn" autofocus>Cancel</button>
-    <button value="yes" class="btn btn-primary">Use Them</button>
-  </form>
-</dialog>
+<main class="relative min-h-0 flex-1">
+  <canvas id="glass" class="absolute inset-4 m-auto max-h-[calc(100%-32px)] max-w-[calc(100%-32px)] touch-none bg-glass" tabindex="0" aria-label="The VM's screen" width="0" height="0" hidden></canvas>
+  <div id="off" class="grid h-full place-items-center p-4" hidden>
+    <div class="card grid max-w-md justify-items-center gap-2 p-8 text-center">
+      <h2 id="off-title" class="text-section"></h2>
+      <p id="off-text" class="text-muted"></p>
+      <p id="off-error" class="problem" role="alert"></p>
+      <button id="start" class="btn btn-primary mt-2" hidden></button>
+    </div>
+  </div>
+</main>
 </body>
 </html>

@@ -215,6 +215,18 @@ pub fn router(app: App, door: Door) -> Router {
             get(|| asset("text/html", include_str!("../web/index.html"))),
         )
         .route(
+            "/common.js",
+            get(|| asset("text/javascript", include_str!("../web/common.js"))),
+        )
+        .route(
+            "/settings",
+            get(|| asset("text/html", include_str!("../web/settings.html"))),
+        )
+        .route(
+            "/settings.js",
+            get(|| asset("text/javascript", include_str!("../web/settings.js"))),
+        )
+        .route(
             "/app.js",
             get(|| asset("text/javascript", include_str!("../web/app.js"))),
         )
@@ -472,7 +484,6 @@ async fn settings(
 #[derive(Deserialize)]
 struct ChangeTo {
     revision: String,
-    #[serde(flatten)]
     change: Change,
 }
 
@@ -665,7 +676,7 @@ mod tests {
         let path = "/api/vms/u/settings";
         let (_, _, body) = send(&site, "GET", path, &auth, "").await;
         let shown: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let asked = json!({ "revision": shown["revision"], "do": "set", "cpus": 2 }).to_string();
+        let asked = json!({ "revision": shown["revision"], "change": { "cpus": 2 } }).to_string();
         let (status, _, body) = send(&site, "POST", path, &auth, &asked).await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains(r#""cpus":2"#), "{body}");

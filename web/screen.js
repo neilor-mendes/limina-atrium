@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
 "use strict";
 
-const $ = (id) => document.getElementById(id);
-const query = new URLSearchParams(location.search);
-const server = query.get("server");
-const base = server ? `/api/servers/${encodeURIComponent(server)}/vms` : "/api/vms";
-const path = `${base}/${encodeURIComponent(query.get("vm") || "")}/screen`;
+const vm = here();
 const RETRY_MS = 2000;
 const glass = $("glass");
+$("settings").href = `${vm.page("settings")}#display`;
 
 // Where a key sits, in the browser's words and in Linux's. The guest decides what it types.
 const KEYS = {
@@ -28,6 +25,8 @@ function keyOf(code) {
 
 let socket = null;
 let control = false;
+let live = null;
+const look = offerStart($("start"), () => live, (why) => ($("off-error").textContent = why));
 const held = new Map();
 
 function send(what) {
@@ -99,8 +98,17 @@ function say(status) {
     $("name").textContent = status.name;
     document.title = `${status.name} screen – Atrium`;
   }
-  const now = !status.live ? "Not running. It goes on here when the VM starts." : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
-  $("status").textContent = status.note ? (status.live ? `${now} ${status.note}` : status.note) : now;
+  glass.hidden = !status.live;
+  $("off").hidden = status.live;
+  if (!status.live) {
+    $("off-title").textContent = status.note ? "There is nothing to show" : "This VM is not running";
+    $("off-text").textContent = status.note || "Its screen appears here when it starts.";
+  }
+  const turned = live !== status.live;
+  live = status.live;
+  if (turned) look();
+  const now = !status.live ? "Not running" : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
+  $("status").textContent = status.note && status.live ? `${now} ${status.note}` : now;
   $("control").disabled = !status.live;
   $("control").textContent = status.control ? "Only Watch" : "Use Keyboard and Mouse…";
   if (!status.control) held.clear();
@@ -123,28 +131,29 @@ async function draw(png) {
 }
 
 function connect() {
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${vm.path("screen")}`);
   socket.binaryType = "arraybuffer";
   socket.onmessage = ({ data }) => (typeof data === "string" ? say(JSON.parse(data)) : draw(data));
   socket.onclose = async () => {
-    say({ live: false, control: false });
-    const answer = await fetch(base).catch(() => null);
+    say({ live: false, control: false, note: "The server does not answer." });
+    const answer = await fetch(vm.list).catch(() => null);
     if (answer?.status === 401) {
-      const link = document.createElement("a");
+      const link = element("a", "", "Sign in");
       link.href = "/";
-      link.textContent = "Sign in";
-      $("status").replaceChildren("Signed out. ", link, " and reload this page.");
+      $("off-title").textContent = "You are signed out";
+      $("off-text").replaceChildren(link, " and reload this page.");
+      $("status").textContent = "";
       return;
     }
-    $("status").textContent = "The server does not answer. Trying again…";
+    $("status").textContent = "Trying again…";
     setTimeout(connect, RETRY_MS);
   };
 }
 
-$("control").onclick = () => (control ? send({ control: false }) : $("ask").showModal());
-$("ask").addEventListener("close", () => {
-  if ($("ask").returnValue === "yes") send({ control: true });
-  $("ask").returnValue = "";
-});
+const ABOUT = "What you type and click here goes to the guest, also while someone uses it at the Mac. While this is on, other programs you run on the Mac can do the same. It is turned off when you close this page.";
+$("control").onclick = async () => {
+  if (control) return send({ control: false });
+  if (await ask("Use this VM's keyboard and mouse?", ABOUT, "Use Them")) send({ control: true });
+};
 
 connect();

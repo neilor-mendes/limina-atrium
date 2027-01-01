@@ -5,27 +5,35 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atrium</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/common.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
-<main id="sign-in" class="grid min-h-dvh place-items-center p-5" hidden>
-  <form id="sign-in-form" class="card grid w-full max-w-sm gap-4 p-6">
-    <h1 class="text-xl font-semibold">Atrium</h1>
-    <div class="grid gap-1.5">
-    <label for="key" class="font-medium">Key</label>
-    <input id="key" class="field" type="password" autocomplete="current-password" required>
+<main id="sign-in" class="grid min-h-dvh place-items-center p-4" hidden>
+  <form id="sign-in-form" class="form card grid w-full max-w-sm gap-4 p-6">
+    <h1 class="text-title">Atrium</h1>
+    <div class="grid gap-1">
+      <label for="key" class="label">Key</label>
+      <input id="key" class="field" type="password" autocomplete="current-password" required>
+      <p id="sign-in-error" class="problem" role="alert"></p>
     </div>
-    <p id="sign-in-error" class="problem" role="alert"></p>
     <button class="btn btn-primary">Sign In</button>
-    <p class="hint">No key? Make one in a terminal on the Mac: <code>atrium key create my-browser</code></p>
+    <div class="grid gap-1">
+      <p class="hint">No key? Make one in a terminal on the Mac:</p>
+      <div class="flex items-center gap-2">
+        <code id="key-command" class="flex h-9 flex-1 items-center px-3">atrium key create my-browser</code>
+        <button type="button" id="copy-command" class="btn btn-icon" data-icon="copy" aria-label="Copy the command" title="Copy"></button>
+      </div>
+      <p id="copied" class="hint" role="status"></p>
+    </div>
   </form>
 </main>
-<div id="center" class="mx-auto max-w-4xl px-5 py-8" hidden>
+<div id="center" class="mx-auto max-w-page px-6 py-8" hidden>
   <header class="mb-8 flex flex-wrap items-center justify-between gap-4">
-    <h1 class="text-2xl font-semibold">Atrium</h1>
+    <h1 class="text-title">Atrium</h1>
     <div class="flex gap-2">
       <button id="add-server" class="btn">Add Server…</button>
-      <button id="sign-out" class="btn">Sign Out</button>
+      <button id="sign-out" class="btn btn-plain">Sign Out</button>
     </div>
   </header>
   <main id="servers" class="grid gap-8"></main>
@@ -33,158 +41,121 @@
 <template id="server">
   <section class="server group/server">
     <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-      <h2 class="server-name text-lg font-semibold wrap-anywhere"></h2>
+      <h2 class="server-name text-heading wrap-anywhere"></h2>
       <span class="server-address hint"></span>
       <div class="ml-auto flex gap-2">
-        <button class="remove-server btn">Remove…</button>
+        <button class="remove-server btn btn-plain">Remove…</button>
         <button class="new-vm btn">New VM…</button>
       </div>
     </div>
     <p class="offline banner mb-3" role="status" hidden></p>
-    <ul class="vms card divide-y divide-zinc-950/10 empty:hidden group-data-stale/server:opacity-55 dark:divide-white/10"></ul>
-    <p class="empty hint" hidden>There are no VMs on this Mac yet.</p>
+    <div class="loading card grid divide-y divide-line" role="status" aria-label="Loading the VMs">
+      <div class="flex h-14 animate-pulse items-center gap-4 px-4"><span class="h-4 w-48 rounded-control bg-selected"></span><span class="ml-auto h-8 w-64 rounded-control bg-selected"></span></div>
+      <div class="flex h-14 animate-pulse items-center gap-4 px-4"><span class="h-4 w-32 rounded-control bg-selected"></span><span class="ml-auto h-8 w-64 rounded-control bg-selected"></span></div>
+    </div>
+    <div class="list card group-data-stale/server:opacity-60" hidden>
+      <div class="vm-row hint hidden border-b border-line py-2 xl:grid" aria-hidden="true"><span>Name</span><span>State</span><span>CPU</span><span>Memory</span><span>Network</span></div>
+      <ul class="vms divide-y divide-line"></ul>
+    </div>
+    <div class="empty card grid justify-items-center gap-2 p-8 text-center" hidden>
+      <h3 class="text-section">There are no VMs on this Mac yet</h3>
+      <p class="text-muted">Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list.</p>
+      <button class="new-vm btn btn-primary mt-2">New VM…</button>
+    </div>
   </section>
 </template>
+<template id="row">
+  <li class="vm-row min-h-14 py-2">
+    <div class="min-w-0">
+      <h3 class="name font-medium wrap-anywhere"></h3>
+      <p class="error problem" role="alert"></p>
+    </div>
+    <div class="flex justify-end gap-2 xl:order-last">
+      <a class="open-view btn" target="_blank" rel="noopener"></a>
+      <button class="stop btn">Stop</button>
+      <button class="start btn btn-primary">Start</button>
+      <a class="open-settings btn">Settings</a>
+      <button class="more btn btn-icon" data-icon="more" title="More"></button>
+      <div class="menu" popover>
+        <a class="menu-screen menu-item" target="_blank" rel="noopener">Screen</a>
+        <a class="menu-console menu-item" target="_blank" rel="noopener">Console</a>
+        <div class="force-apart mx-3 my-1 border-t border-line"></div>
+        <button class="force menu-item menu-danger">Force Stop…</button>
+      </div>
+    </div>
+    <div class="facts col-span-full flex flex-wrap gap-x-4 gap-y-1 xl:contents">
+      <div><p class="state"><span class="alert" data-icon="alert"></span><span class="word"></span></p><p class="state-more hint"></p></div>
+      <div class="tabular-nums"><p class="cpus"></p><p class="cpus-more hint"></p></div>
+      <div class="tabular-nums"><p class="memory"></p><p class="memory-more hint"></p></div>
+      <div class="tabular-nums"><p class="network wrap-anywhere"></p></div>
+    </div>
+  </li>
+</template>
 <dialog id="adding" class="dialog max-w-md" aria-labelledby="adding-title">
-  <h2 id="adding-title" class="text-lg font-semibold">Add a server</h2>
-  <form id="adding-form" class="mt-3 grid gap-3">
-    <p class="hint">On the other Mac, start Atrium with <code>--listen</code> and make a key for this one with <code>atrium key create</code>.</p>
-    <label class="font-medium" for="adding-address">Address</label>
-    <input class="field" id="adding-address" placeholder="192.168.1.20:7345" required autocomplete="off" spellcheck="false">
-    <label class="font-medium" for="adding-key">Key</label>
-    <input class="field" id="adding-key" type="password" required autocomplete="off">
+  <h2 id="adding-title" class="text-heading">Add a server</h2>
+  <form id="adding-form" class="form mt-2 grid gap-3">
+    <p class="text-muted">On the other Mac, start Atrium with <code>--listen</code> and make a key for this one with <code>atrium key create</code>.</p>
+    <div class="grid gap-1">
+      <label class="label" for="adding-address">Address</label>
+      <input class="field" id="adding-address" placeholder="192.168.1.20:7345" required autocomplete="off" spellcheck="false">
+    </div>
+    <div class="grid gap-1">
+      <label class="label" for="adding-key">Key</label>
+      <input class="field" id="adding-key" type="password" required autocomplete="off">
+    </div>
     <div id="adding-compare" class="grid gap-2" hidden>
       <p>Is this the fingerprint the other Mac shows? It is printed by <code>atrium fingerprint</code> there.</p>
       <p><code id="adding-fingerprint" class="block p-2 wrap-anywhere"></code></p>
       <p class="hint">If it is not, something else is answering at that address: cancel. The key is sent only once you add it.</p>
     </div>
     <p id="adding-error" class="problem" role="alert"></p>
-    <div class="mt-2 flex justify-end gap-2">
+    <div class="dialog-actions">
       <button type="button" id="adding-cancel" class="btn">Cancel</button>
       <button id="adding-go" class="btn btn-primary">Continue</button>
     </div>
   </form>
 </dialog>
 <dialog id="making" class="dialog max-w-xl" aria-labelledby="making-title">
-  <h2 id="making-title" class="mb-4 text-lg font-semibold wrap-anywhere"></h2>
-  <form id="making-form" class="grid items-center gap-x-4 gap-y-1.5 sm:grid-cols-[max-content_1fr] sm:gap-y-3">
-    <label for="new-name" class="font-medium">Name</label>
-    <input id="new-name" class="field" maxlength="100" required autocomplete="off">
-    <label for="new-cpus" class="font-medium">CPUs</label>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><input id="new-cpus" class="field w-28" type="number" min="1" max="255" required aria-describedby="new-hint-cpus"> <span id="new-hint-cpus" class="hint"></span></div>
-    <label for="new-memory" class="font-medium">Memory</label>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><input id="new-memory" class="field w-28" required autocomplete="off" aria-describedby="new-hint-memory"> <span id="new-hint-memory" class="hint"></span></div>
-    <label for="new-size" class="font-medium">Disk</label>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><input id="new-size" class="field w-28" required autocomplete="off" aria-describedby="new-hint-size"> <span id="new-hint-size" class="hint"></span></div>
-    <label for="new-installer" class="font-medium">Install from</label>
-    <select id="new-installer" class="field sm:w-auto sm:justify-self-start"></select>
-    <label for="new-path" class="new-path font-medium">ISO on that Mac</label>
-    <div class="new-path grid gap-1"><input id="new-path" class="field" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path"> <span id="new-hint-path" class="hint">Limina asks on that Mac before the VM first starts with it.</span></div>
-    <label for="new-window" class="self-start font-medium">Window</label>
-    <div class="flex items-start gap-3"><input id="new-window" class="check mt-0.5" type="checkbox" aria-describedby="new-hint-window"> <span id="new-hint-window" class="hint">Open a window on the Mac when the VM starts. Without one you install from here, through its Screen or Console.</span></div>
-    <p id="making-error" class="problem sm:col-start-2" role="alert"></p>
-    <div class="mt-2 flex gap-2 sm:col-start-2"><button id="making-go" class="btn btn-primary">Create</button><button type="button" id="making-cancel" class="btn">Cancel</button></div>
+  <h2 id="making-title" class="text-heading wrap-anywhere"></h2>
+  <form id="making-form" class="form mt-4 grid gap-3">
+    <div class="grid gap-1">
+      <label for="new-name" class="label">Name</label>
+      <input id="new-name" class="field" maxlength="100" required autocomplete="off">
+    </div>
+    <div class="grid gap-3 sm:grid-cols-3">
+      <div class="grid content-start gap-1">
+        <label for="new-cpus" class="label">CPUs</label>
+        <input id="new-cpus" class="field" type="number" min="1" max="255" required aria-describedby="new-hint-cpus">
+        <p id="new-hint-cpus" class="hint"></p>
+      </div>
+      <div class="grid content-start gap-1">
+        <label for="new-memory" class="label">Memory</label>
+        <input id="new-memory" class="field" required autocomplete="off" aria-describedby="new-hint-memory">
+        <p id="new-hint-memory" class="hint"></p>
+      </div>
+      <div class="grid content-start gap-1">
+        <label for="new-size" class="label">Disk</label>
+        <input id="new-size" class="field" required autocomplete="off" aria-describedby="new-hint-size">
+        <p id="new-hint-size" class="hint"></p>
+      </div>
+    </div>
+    <div class="grid gap-1">
+      <label for="new-installer" class="label">Install from</label>
+      <select id="new-installer" class="field"></select>
+    </div>
+    <div class="new-path grid gap-1">
+      <label for="new-path" class="label">ISO on that Mac</label>
+      <input id="new-path" class="field" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path">
+      <p id="new-hint-path" class="hint">Limina asks on that Mac before the VM first starts with it.</p>
+    </div>
+    <div class="grid grid-cols-[auto_1fr] items-center gap-x-2">
+      <input id="new-window" class="check" type="checkbox" aria-describedby="new-hint-window">
+      <label for="new-window" class="label">Open a window on the Mac</label>
+      <p id="new-hint-window" class="hint col-start-2">Without one the VM runs in the background, and you install from here through its Screen or Console.</p>
+    </div>
+    <p id="making-error" class="problem" role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="making-cancel" class="btn">Cancel</button><button id="making-go" class="btn btn-primary">Create</button></div>
   </form>
 </dialog>
-<dialog id="ask" class="dialog max-w-md">
-  <h2 id="ask-title" class="text-lg font-semibold wrap-anywhere"></h2>
-  <p id="ask-text" class="mt-2 mb-6 text-zinc-700 dark:text-zinc-300"></p>
-  <form method="dialog" class="flex justify-end gap-2">
-    <button value="cancel" class="btn" autofocus>Cancel</button>
-    <button value="yes" id="ask-yes" class="btn"></button>
-  </form>
-</dialog>
-<dialog id="settings" class="dialog max-w-3xl" aria-labelledby="settings-title">
-  <header class="mb-4 flex items-center justify-between gap-4">
-    <h2 id="settings-title" class="text-lg font-semibold wrap-anywhere"></h2>
-    <button id="settings-close" class="btn" autofocus>Close</button>
-  </header>
-  <p id="settings-note" class="banner mb-4" hidden></p>
-  <p id="settings-error" class="problem mb-4" role="alert"></p>
-  <form id="general" class="grid items-center gap-x-4 gap-y-1.5 sm:grid-cols-[max-content_1fr] sm:gap-y-3">
-    <label for="set-name" class="font-medium">Name</label>
-    <input id="set-name" class="field" maxlength="100" autocomplete="off">
-    <label for="set-cpus" class="font-medium">CPUs</label>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><input id="set-cpus" class="field w-28" type="number" min="1" max="255" required aria-describedby="hint-cpus"> <span id="hint-cpus" class="hint"></span></div>
-    <label for="set-memory" class="font-medium">Memory</label>
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1"><input id="set-memory" class="field w-28" required autocomplete="off" aria-describedby="hint-memory"> <span id="hint-memory" class="hint"></span></div>
-    <label for="set-serial" class="font-medium">Serial console</label>
-    <select id="set-serial" class="field sm:w-auto sm:justify-self-start">
-      <option value="off">Off: the guest uses its display</option>
-      <option value="both">Display and serial</option>
-      <option value="only">Serial only</option>
-    </select>
-    <label for="set-window" class="self-start font-medium">Window</label>
-    <div class="flex items-start gap-3"><input id="set-window" class="check mt-0.5" type="checkbox" aria-describedby="hint-window"> <span id="hint-window" class="hint">Open a window on the Mac when the VM starts. Without one it runs in the background.</span></div>
-    <label for="set-screen" class="windowless self-start font-medium">Screen</label>
-    <div class="windowless flex items-start gap-3"><input id="set-screen" class="check mt-0.5" type="checkbox" aria-describedby="hint-screen"> <span id="hint-screen" class="hint">Give it a screen all the same, to see and use from here. Without one it is reached by its console or SSH.</span></div>
-    <label for="set-ssh" class="ssh font-medium">SSH port</label>
-    <div class="ssh flex flex-wrap items-center gap-x-3 gap-y-1"><input id="set-ssh" class="field w-28" type="number" min="0" max="65535" required aria-describedby="hint-ssh"> <span id="hint-ssh" class="hint">0 picks a free one</span></div>
-    <div class="mt-1 flex items-center gap-3 sm:col-start-2"><button id="save" class="btn btn-primary">Save</button><span id="saved" class="hint" role="status"></span></div>
-  </form>
-  <section class="mt-6 border-t border-zinc-950/10 pt-5 dark:border-white/10">
-    <h3 class="mb-3 font-semibold">Disks</h3>
-    <ul id="disks" class="mb-3 divide-y divide-zinc-950/10 rounded-lg ring-1 ring-zinc-950/10 ring-inset empty:hidden dark:divide-white/10 dark:ring-white/10"></ul>
-    <form id="new-disk" class="mt-2 flex flex-wrap items-center gap-2">
-      <label for="new-disk-size" class="font-medium">New blank disk</label>
-      <input id="new-disk-size" class="field w-24" value="32G" required autocomplete="off">
-      <button class="btn">Create</button>
-      <span id="free" class="hint"></span>
-    </form>
-    <form id="attach-disk" class="mt-2 flex flex-wrap items-center gap-2">
-      <label for="attach-disk-path" class="font-medium">Disk image on the Mac</label>
-      <input id="attach-disk-path" class="field min-w-52 flex-1" placeholder="/Users/me/data.raw" required autocomplete="off" spellcheck="false">
-      <button class="btn">Attach</button>
-    </form>
-  </section>
-  <section class="mt-6 border-t border-zinc-950/10 pt-5 dark:border-white/10">
-    <h3 class="mb-3 font-semibold">CD-ROMs</h3>
-    <ul id="cdroms" class="mb-3 divide-y divide-zinc-950/10 rounded-lg ring-1 ring-zinc-950/10 ring-inset empty:hidden dark:divide-white/10 dark:ring-white/10"></ul>
-    <form id="attach-cdrom" class="mt-2 flex flex-wrap items-center gap-2">
-      <label for="attach-cdrom-path" class="font-medium">ISO image on the Mac</label>
-      <input id="attach-cdrom-path" class="field min-w-52 flex-1" placeholder="/Users/me/Downloads/debian.iso" required autocomplete="off" spellcheck="false">
-      <button class="btn">Attach</button>
-    </form>
-  </section>
-  <section class="mt-6 border-t border-zinc-950/10 pt-5 dark:border-white/10">
-    <h3 class="mb-3 font-semibold">Delete this VM</h3>
-    <form id="delete-vm" class="mt-2 flex flex-wrap items-center gap-2">
-      <button class="btn btn-danger">Move to Trash…</button>
-      <span class="hint">With the disks in its folder. It can be put back from the Trash on the Mac.</span>
-    </form>
-  </section>
-  <p class="hint mt-6">Disks and CD-ROMs change at once, without Save. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts.</p>
-</dialog>
-<template id="drive">
-  <li class="flex flex-wrap items-center gap-2 px-3 py-2.5">
-    <div class="min-w-48 flex-1">
-      <p class="drive-path wrap-anywhere"></p>
-      <p class="detail hint tabular-nums data-problem:text-red-700 dark:data-problem:text-red-400"></p>
-    </div>
-    <form class="resize-disk flex items-center gap-2">
-      <input class="field w-24" placeholder="64G" required autocomplete="off">
-      <button class="btn">Grow…</button>
-    </form>
-    <button class="detach btn">Detach…</button>
-  </li>
-</template>
-<template id="row">
-  <li class="group/vm flex flex-wrap items-start gap-x-3.5 gap-y-3 px-4 py-3.5">
-    <span class="mt-1.5 size-2.5 shrink-0 rounded-full bg-zinc-300 group-data-[state=parked]/vm:bg-transparent group-data-[state=parked]/vm:ring-2 group-data-[state=parked]/vm:ring-green-600 group-data-[state=paused-disk-full]/vm:bg-amber-500 group-data-[state=running]/vm:bg-green-600 group-data-[state=stopping]/vm:bg-amber-500 group-data-[state=suspended]/vm:bg-transparent group-data-[state=suspended]/vm:ring-2 group-data-[state=suspended]/vm:ring-green-600 dark:bg-zinc-600 dark:group-data-[state=running]/vm:bg-green-500" aria-hidden="true"></span>
-    <div class="min-w-48 flex-1">
-      <h3 class="name font-semibold wrap-anywhere"></h3>
-      <p class="detail hint tabular-nums"></p>
-      <p class="error problem" role="alert"></p>
-    </div>
-    <div class="flex flex-wrap gap-2 pl-6 sm:pl-0">
-      <a class="open-screen btn" target="_blank" rel="noopener">Screen</a>
-      <a class="open-console btn" target="_blank" rel="noopener">Console</a>
-      <button class="open-settings btn">Settings</button>
-      <button class="force btn">Force Stop…</button>
-      <button class="stop btn">Stop</button>
-      <button class="start btn btn-primary">Start</button>
-    </div>
-  </li>
-</template>
 </body>
 </html>

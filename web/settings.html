@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings – Atrium</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/common.js" defer></script>
+<script src="/settings.js" defer></script>
+</head>
+<body class="flex h-dvh flex-col">
+<header class="bar">
+  <a id="back" class="btn btn-plain" href="/" data-icon="back">VMs</a>
+  <h1 id="name" class="text-title wrap-anywhere">Settings</h1>
+  <p id="state" class="state" role="status" hidden><span class="alert" data-icon="alert"></span><span id="state-word"></span></p>
+</header>
+<div class="mx-auto flex min-h-0 w-full max-w-page flex-1 flex-col md:flex-row">
+  <nav id="sections" class="flex shrink-0 gap-1 overflow-x-auto p-3 md:w-56 md:flex-col md:py-6" aria-label="Settings"></nav>
+  <main id="scroll" class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+    <div class="max-w-detail">
+      <p id="note" class="banner mb-4" role="status" hidden></p>
+      <p id="error" class="problem mb-4" role="alert"></p>
+      <form id="form" novalidate></form>
+    </div>
+  </main>
+</div>
+<footer class="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-line bg-surface px-4 py-2">
+  <p class="mr-auto"><span id="unsaved" class="pending"></span> <span id="status" class="hint" role="status"></span></p>
+  <div class="flex gap-2">
+    <button id="revert" class="btn" disabled>Revert</button>
+    <button id="save" form="form" class="btn btn-primary" disabled>Save</button>
+  </div>
+</footer>
+<div id="add-menu" class="menu" popover>
+  <button type="button" id="add-new" class="menu-item">New disk…</button>
+  <button type="button" id="add-image" class="menu-item">Disk image…</button>
+  <button type="button" id="add-cd" class="menu-item">CD or installer…</button>
+</div>
+<dialog id="enter" class="dialog max-w-md" aria-labelledby="enter-title">
+  <h2 id="enter-title" class="text-heading wrap-anywhere"></h2>
+  <form id="enter-form" method="dialog" class="form mt-4 grid gap-1">
+    <label id="enter-label" for="enter-value" class="label"></label>
+    <div class="flex items-center gap-2"><input id="enter-value" class="field" required autocomplete="off" spellcheck="false" aria-describedby="enter-hint"><span id="enter-unit"></span></div>
+    <p id="enter-hint" class="hint"></p>
+    <p id="enter-warning" class="pending" role="status"></p>
+    <div class="dialog-actions mt-4"><button type="button" id="enter-cancel" class="btn">Cancel</button><button id="enter-go" class="btn btn-primary"></button></div>
+  </form>
+</dialog>
+</body>
+</html>

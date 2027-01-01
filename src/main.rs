@@ -7,6 +7,7 @@ mod control;
 mod identity;
 mod keys;
 mod limina;
+mod mac;
 mod screen;
 mod server;
 mod servers;

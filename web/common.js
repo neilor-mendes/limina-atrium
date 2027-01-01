@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-limina-exception
+// What the pages share.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+
+class SignedOut extends Error {}
+
+async function call(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body && JSON.stringify(body),
+  });
+  if (response.status === 204) return null;
+  const answer = await response.json().catch(() => ({}));
+  if (response.ok) return answer;
+  const message = answer.error || `The server answered ${response.status}.`;
+  throw response.status === 401 ? new SignedOut(message) : new Error(message);
+}
+
+// What failed, in words: the browser's own are about JavaScript.
+const why = (e) => (e instanceof TypeError ? "The server does not answer." : e.message);
+
+const gb = (bytes) => (bytes < 2 ** 30 ? `${Math.round(bytes / 2 ** 20)} MB` : `${+(bytes / 2 ** 30).toFixed(1)} GB`);
+
+// Where the VMs of a server are asked for: this one's own, or those of another it passes requests on to.
+const vmsOf = (server) => (server ? `/api/servers/${encodeURIComponent(server)}/vms` : "/api/vms");
+
+// The VM a page of its own is for, as its address says.
+function here() {
+  const query = new URLSearchParams(location.search);
+  const id = query.get("vm") || "";
+  const list = vmsOf(query.get("server"));
+  return { id, list, path: (verb) => `${list}/${encodeURIComponent(id)}/${verb}`, page: (name) => `/${name}${location.search}` };
+}
+
+const ICONS = {
+  alert: "M8 2.5 14.5 13.5h-13z M8 6.5v3.2 M8 11.6v.1",
+  back: "M9.5 3.5 5 8l4.5 4.5",
+  copy: "M5.5 5.5h7v7h-7z M3.5 10.5v-7h7",
+  cd: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
+  cpu: "M4.5 4.5h7v7h-7z M6.5 2v2.5 M9.5 2v2.5 M6.5 11.5V14 M9.5 11.5V14 M2 6.5h2.5 M2 9.5h2.5 M11.5 6.5H14 M11.5 9.5H14",
+  disk: "M2.5 9.5h11v4h-11z M2.5 9.5l2-6h7l2 6 M11 11.5v.1",
+  display: "M2 3h12v8H2z M6 13.5h4 M8 11v2.5",
+  down: "M4 6.5 8 10.5l4-4",
+  general: "M2.5 3.5h11v9h-11z M5 6.5h6 M5 9.5h4",
+  more: "M3.5 8v.1 M8 8v.1 M12.5 8v.1",
+  network: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c-4 4-4 8 0 12 M8 2c4 4 4 8 0 12",
+  shield: "M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z",
+  sliders: "M2.5 5h6 M11.5 5h2 M10 3.5v3 M2.5 11h2 M7.5 11h6 M6 9.5v3",
+  up: "M4 9.5 8 5.5l4 4",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [key, value] of Object.entries({ viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": name === "more" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", class: "icon" })) svg.setAttribute(key, value);
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+// Put the pictures a page names with `data-icon` in place.
+function pictures(root) {
+  for (const at of root.querySelectorAll("[data-icon]")) at.prepend(icon(at.dataset.icon));
+  for (const template of root.querySelectorAll("template")) pictures(template.content);
+}
+pictures(document);
+
+function element(tag, classes, text) {
+  const at = document.createElement(tag);
+  at.className = classes || "";
+  if (text !== undefined) at.textContent = text;
+  return at;
+}
+
+const STATES = {
+  stopped: ["Stopped"],
+  suspended: ["Suspended"],
+  running: ["Running"],
+  "paused-disk-full": ["Paused", "The Mac's disk is full"],
+  parked: ["Suspended", "Its window is open on the Mac"],
+  stopping: ["Shutting down"],
+  error: ["Error"],
+};
+
+// Ask something that has to be answered first. Answers "yes", "other", or "" for cancel.
+function ask(title, text, yes, { danger = false, other = "" } = {}) {
+  const dialog = element("dialog", "dialog max-w-md");
+  const heading = element("h2", "text-heading wrap-anywhere", title);
+  heading.id = "ask-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const form = element("form", "form dialog-actions");
+  form.method = "dialog";
+  const button = (value, label, classes) => {
+    const at = element("button", `btn ${classes}`, label);
+    at.value = value;
+    form.append(at);
+    return at;
+  };
+  button("", "Cancel", "").autofocus = true;
+  if (other) button("other", other, "btn-danger");
+  button("yes", yes, danger ? "btn-destroy" : "btn-primary");
+  dialog.append(heading, element("p", "mt-2 mb-6 text-muted", text), form);
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((done) => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      done(dialog.returnValue);
+    });
+  });
+}
+
+// On a page about one VM: offer to start it with `button` for as long as it is at rest. `isLive`
+// says when the page shows it running, and `failed` is told why a start was refused.
+function offerStart(button, isLive, failed) {
+  const vm = here();
+  let starting = false;
+  const look = async () => {
+    if (starting || isLive() !== false) return void (button.hidden = !starting);
+    const answer = await call("GET", vm.list).catch(() => null);
+    const state = answer?.vms.find((v) => v.id === vm.id)?.state;
+    if (starting) return;
+    button.hidden = isLive() !== false || (state !== "stopped" && state !== "suspended");
+    button.textContent = state === "suspended" ? "Resume" : "Start";
+  };
+  button.onclick = async () => {
+    starting = button.disabled = true;
+    button.textContent = "Starting…";
+    failed("");
+    try {
+      await call("POST", vm.path("start"));
+    } catch (e) {
+      failed(why(e));
+    }
+    starting = button.disabled = false;
+    look();
+  };
+  setInterval(look, 2000);
+  return look;
+}

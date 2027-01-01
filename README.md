@@ -87,7 +87,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
-| `POST /api/vms/{id}/settings` | make one change; answers the settings after it |
+| `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
 | `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
 | `GET`, `POST /api/servers`, `DELETE /api/servers/{id}` | the servers added to this one |
@@ -97,17 +97,23 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 A server that cannot be used answers 502, with why.
 
 A change names the `revision` it was made to, and is refused with 409 if the VM's definition is
-another by then:
+another by then. It has only what is to change, and is made as a whole or not at all, but for a
+disk that had grown before something failed, which the error names:
 
 ```json
-{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0, "serial_console": "both", "window": false, "screen": true}
-{"revision": "…", "do": "grow-disk", "index": 0, "size": "64G"}
-{"revision": "…", "do": "new-disk", "size": "32G"}
-{"revision": "…", "do": "attach-disk", "path": "/Users/me/data.raw"}
-{"revision": "…", "do": "detach-disk", "index": 1}
-{"revision": "…", "do": "attach-cdrom", "path": "/Users/me/debian.iso"}
-{"revision": "…", "do": "detach-cdrom", "index": 0}
+{"revision": "…", "change": {
+  "name": "Box", "colour": "teal", "cpus": 4, "cpu_reclaim": "light", "memory": "8G", "reclaim": "moderate",
+  "ipa_granule": "4k", "serial_console": "both", "window": false, "screen": true, "resolution": "1920x1080",
+  "notch": "avoid", "edge_hold": "standard", "metal_transport": false,
+  "network": {"mode": "bridged", "uplink": "en0"}, "ssh_port": 0, "tpm": true, "reset_tpm": false,
+  "machine": "acpi", "nested_virt": false, "snd_short_steps": true,
+  "drives": [{"kind": "attach-cdrom", "path": "/Users/me/debian.iso"},
+             {"kind": "disk", "index": 0, "size": "64G"}, {"kind": "new-disk", "size": "32G"},
+             {"kind": "attach-disk", "path": "/Users/me/data.raw"}, {"kind": "cdrom", "index": 0}]}}
 ```
+
+`drives` is every drive the VM is to have, in the order it tries them at start. One it has and the
+list does not name is detached. `index` counts among the disks, or the CD-ROMs, as they were shown.
 
 A new VM, whose `installer` is one of the ISOs offered, `{"path": "/Users/me/debian.iso"}`, or null:
 
@@ -142,7 +148,10 @@ the Trash on the Mac. Disk images elsewhere are not touched.
 
 ## Settings and drives
 
-- A VM has to be stopped. A suspended one lets only its name and SSH port change.
+Settings is a page laid out as limina's own Settings window, with the same settings. Nothing is
+written until **Save**, the disks included.
+
+- A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.
 - Detaching leaves the image where it is. The first disk stays attached.
@@ -198,6 +207,7 @@ not reach the guest.
 - `src/limina.rs`: the part of limina that finds VMs and reads their state, carried over because
   limina keeps it in a binary. It names the commit it came from. It only reads.
 - `src/control.rs`: makes, starts and stops through the `limina` command, so limina's checks apply.
+- `src/mac.rs`: what the Mac offers a VM: its size, interfaces and resolutions.
 - `src/settings.rs`: changes `vm.toml` and the disk images, by the rules of limina's own Settings
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
@@ -210,7 +220,8 @@ not reach the guest.
 
 `cargo test` runs without Limina.app, against a stand-in for its command.
 
-The pages are styled with [Tailwind CSS](https://tailwindcss.com). `web/app.css` is generated from
+The pages are styled with [Tailwind CSS](https://tailwindcss.com). `web/app.tailwind.css` names every
+colour, text size and radius there is, by what it is for, and takes Tailwind's own away. `web/app.css` is generated from
 `web/app.tailwind.css` and the classes used in the pages, and is committed, so building Atrium needs
 only Rust. After changing a class, a page or `app.tailwind.css`, make it again with Node:
 

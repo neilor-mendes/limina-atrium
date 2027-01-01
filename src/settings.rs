@@ -2,7 +2,7 @@
 // Copyright © 2026 Gustavo Noronha Silva
 // The rules, and growing and making disk images, are carried over from limina.
 
-//! A VM's settings and drives: reading them, and changing one thing at a time.
+//! A VM's settings and drives: reading them, and saving what was changed in one go.
 //!
 //! limina's command has no verb for this, so what it holds its own Settings window to is held to
 //! here (`crates/limina/src/vmlib/{rules,runtime,start_order,disk_image}.rs` and
@@ -24,6 +24,7 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
 use crate::control::Refusal;
 use crate::keys::hash;
+use crate::mac::Mac;
 
 /// The `config_version` these rules are for.
 const VERSION: i64 = 1;
@@ -31,6 +32,9 @@ const VERSION: i64 = 1;
 /// limina finds its firmware by itself only for a VM with a window. One without gets a copy in its
 /// bundle, under this name, so that it is known to be Atrium's.
 const FIRMWARE: &str = "atrium-efi.fd";
+
+/// Where a VM's virtual TPM is kept. limina makes a new one at a start without it.
+const TPM: &str = "tpm.state";
 
 #[derive(Deserialize)]
 struct Definition {
@@ -43,6 +47,8 @@ struct Definition {
     cdroms: Vec<Cdrom>,
     #[serde(default, rename = "network")]
     networks: Vec<Network>,
+    /// The network of a VM whose network is turned off, kept for when it is turned on again.
+    network_off: Option<Network>,
     #[serde(default)]
     display: Display,
     #[serde(default)]
@@ -55,6 +61,13 @@ struct Display {
     /// A display though there is no window.
     #[serde(default)]
     offscreen: bool,
+    resolution: Option<String>,
+    notch: Option<String>,
+    #[serde(rename = "edge-resistance")]
+    edge_resistance: Option<f64>,
+    #[serde(default)]
+    metal_transport: bool,
+    gpu: Option<String>,
 }
 
 impl Display {
@@ -66,6 +79,9 @@ impl Display {
 #[derive(Default, Deserialize)]
 struct Boot {
     firmware: Option<PathBuf>,
+    /// The drives by their paths, in the order the VM tries them.
+    #[serde(default)]
+    order: Vec<PathBuf>,
 }
 
 impl Boot {
@@ -77,6 +93,9 @@ impl Boot {
 #[derive(Deserialize)]
 struct Identity {
     name: Option<String>,
+    #[serde(default)]
+    uuid: String,
+    colour: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +104,16 @@ struct Hardware {
     memory: String,
     #[serde(default)]
     serial_console: Serial,
+    cpu_reclaim: Option<String>,
+    reclaim: Option<String>,
+    ipa_granule: Option<String>,
+    machine: Option<String>,
+    #[serde(default)]
+    tpm: bool,
+    #[serde(default)]
+    nested_virt: bool,
+    snd: Option<bool>,
+    snd_short_steps: Option<bool>,
 }
 
 /// The guest's console on the serial line, as limina has it. A bool is an older definition's.
@@ -134,6 +163,7 @@ struct Network {
     mode: Option<String>,
     #[serde(default)]
     ssh_port: u16,
+    uplink: Option<String>,
 }
 
 /// How much of a VM can be changed as it is now.
@@ -141,11 +171,29 @@ struct Network {
 #[serde(rename_all = "kebab-case")]
 pub enum Open {
     All,
-    /// It is suspended: its name and SSH port, which the guest does not see.
+    /// It is suspended: only what its guest does not see.
     Outside,
     /// It is running.
     Nothing,
 }
+
+// What limina takes for a setting that is one of a few, its default first.
+const CPU_RECLAIM: [&str; 4] = ["disabled", "light", "moderate", "aggressive"];
+const RECLAIM: [&str; 4] = ["moderate", "disabled", "light", "aggressive"];
+const PAGES: [&str; 2] = ["4k", "16k"];
+const MACHINES: [&str; 2] = ["acpi", "device-tree"];
+const NOTCH: [&str; 2] = ["avoid", "extend"];
+const COLOURS: [&str; 11] = [
+    "blue", "orange", "green", "purple", "pink", "teal", "indigo", "yellow", "brown", "mint",
+    "cyan",
+];
+/// How long the pointer is held at a full-screen guest's top edge, in seconds.
+const EDGE_HOLD: [(&str, f64); 4] = [
+    ("standard", 0.3),
+    ("off", 0.0),
+    ("light", 0.15),
+    ("firm", 0.6),
+];
 
 #[derive(Debug, Serialize)]
 pub struct Settings {
@@ -156,18 +204,62 @@ pub struct Settings {
     pub name: Option<String>,
     /// What it is called without a name.
     pub folder: String,
+    /// Where it is on the Mac.
+    pub location: PathBuf,
+    /// `None` is for limina to choose.
+    pub colour: Option<String>,
     pub cpus: u8,
+    pub cpu_reclaim: String,
     pub memory: String,
+    pub reclaim: String,
+    pub ipa_granule: String,
     pub serial_console: SerialConsole,
     /// Whether starting it opens a window on the Mac.
     pub window: bool,
     /// Whether it has a screen though it has no window.
     pub screen: bool,
-    /// 0 is any free port. `None` without a network that has one.
-    pub ssh_port: Option<u16>,
+    /// `host`, `dynamic` or `1920x1080`.
+    pub resolution: String,
+    pub notch: String,
+    pub edge_hold: &'static str,
+    pub metal_transport: bool,
+    /// Whether its GPU could use that.
+    pub metal_possible: bool,
+    pub network: Net,
+    /// 0 is any free port. Used with NAT, and kept without.
+    pub ssh_port: u16,
+    pub tpm: bool,
+    /// Whether there is a TPM to reset yet.
+    pub tpm_state: bool,
+    pub machine: String,
+    pub nested_virt: bool,
+    pub snd: bool,
+    pub snd_short_steps: bool,
     pub disks: Vec<DiskView>,
     pub cdroms: Vec<CdromView>,
+    /// Every drive, in the order the VM tries them at start.
+    pub order: Vec<Place>,
     pub mac: Mac,
+}
+
+/// How a VM reaches the network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum Net {
+    None,
+    Nat,
+    /// On the network of this interface of the Mac. limina does not start one that names none.
+    Bridged {
+        uplink: Option<String>,
+    },
+}
+
+/// A drive, by its place among its kind in `vm.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Place {
+    Disk { index: usize },
+    Cdrom { index: usize },
 }
 
 #[derive(Debug, Serialize)]
@@ -188,31 +280,45 @@ pub struct CdromView {
     pub problem: Option<&'static str>,
 }
 
-/// What this Mac has, to choose by.
-#[derive(Debug, Serialize)]
-pub struct Mac {
-    pub cpus: usize,
-    pub memory: Option<u64>,
-    /// Room on the volume the VM is on.
-    pub free: Option<u64>,
+/// The settings given; the others stay. All of it is made, or what was not is said.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Change {
+    pub name: Option<String>,
+    /// Empty leaves it to limina.
+    pub colour: Option<String>,
+    pub cpus: Option<u8>,
+    pub cpu_reclaim: Option<String>,
+    pub memory: Option<String>,
+    pub reclaim: Option<String>,
+    pub ipa_granule: Option<String>,
+    pub serial_console: Option<SerialConsole>,
+    pub window: Option<bool>,
+    pub screen: Option<bool>,
+    pub resolution: Option<String>,
+    pub notch: Option<String>,
+    pub edge_hold: Option<String>,
+    pub metal_transport: Option<bool>,
+    pub network: Option<Net>,
+    pub ssh_port: Option<u16>,
+    pub tpm: Option<bool>,
+    /// Have the next start make a new TPM. What is sealed to the one there is lost.
+    pub reset_tpm: bool,
+    pub machine: Option<String>,
+    pub nested_virt: Option<bool>,
+    pub snd_short_steps: Option<bool>,
+    /// Every drive the VM is to have, in the order it tries them at start. One that is left out
+    /// is detached, and its image stays where it is.
+    pub drives: Option<Vec<Drive>>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "do", rename_all = "kebab-case")]
-pub enum Change {
-    /// The settings given; the others stay.
-    Set {
-        name: Option<String>,
-        cpus: Option<u8>,
-        memory: Option<String>,
-        serial_console: Option<SerialConsole>,
-        window: Option<bool>,
-        screen: Option<bool>,
-        ssh_port: Option<u16>,
-    },
-    GrowDisk {
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Drive {
+    /// One it has, grown to `size` if that is given.
+    Disk {
         index: usize,
-        size: String,
+        size: Option<String>,
     },
     /// A blank disk, made in the bundle.
     NewDisk {
@@ -221,15 +327,11 @@ pub enum Change {
     AttachDisk {
         path: PathBuf,
     },
-    /// The image stays where it is.
-    DetachDisk {
+    Cdrom {
         index: usize,
     },
     AttachCdrom {
         path: PathBuf,
-    },
-    DetachCdrom {
-        index: usize,
     },
 }
 
@@ -238,13 +340,29 @@ impl Change {
     fn is_outside(&self) -> bool {
         matches!(
             self,
-            Change::Set {
+            Change {
+                name: _,
+                colour: _,
+                cpu_reclaim: _,
+                reclaim: _,
+                ssh_port: _,
                 cpus: None,
                 memory: None,
+                ipa_granule: None,
                 serial_console: None,
                 window: None,
                 screen: None,
-                ..
+                resolution: None,
+                notch: None,
+                edge_hold: None,
+                metal_transport: None,
+                network: None,
+                tpm: None,
+                reset_tpm: false,
+                machine: None,
+                nested_virt: None,
+                snd_short_steps: None,
+                drives: None,
             }
         )
     }
@@ -267,33 +385,102 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         path: c.path.clone(),
     });
     let folder = bundle.file_stem().unwrap_or_default();
+    let (network, ssh_port) = (def.network(), def.ssh_port());
+    let order = def.order();
+    let (hardware, display) = (def.hardware, def.display);
+    let or = |value: Option<String>, choices: &[&str]| value.unwrap_or_else(|| choices[0].into());
     Ok(Settings {
         revision: hash(&text),
         open,
         name: def.identity.name.filter(|n| !n.is_empty()),
         folder: folder.to_string_lossy().into_owned(),
-        cpus: def.hardware.cpus,
-        serial_console: def.hardware.serial_console.now(),
-        window: def.display.window(),
-        screen: def.display.offscreen,
-        memory: def.hardware.memory,
-        ssh_port: def
-            .networks
-            .first()
-            .filter(|n| n.is_nat())
-            .map(|n| n.ssh_port),
+        location: bundle.to_path_buf(),
+        colour: def.identity.colour,
+        cpus: hardware.cpus,
+        cpu_reclaim: or(hardware.cpu_reclaim, &CPU_RECLAIM),
+        reclaim: or(hardware.reclaim, &RECLAIM),
+        ipa_granule: or(hardware.ipa_granule, &PAGES),
+        serial_console: hardware.serial_console.now(),
+        window: display.window(),
+        screen: display.offscreen,
+        resolution: display.resolution.unwrap_or_else(|| "host".into()),
+        notch: or(display.notch, &NOTCH),
+        edge_hold: edge_hold(display.edge_resistance),
+        metal_transport: display.metal_transport,
+        metal_possible: display.gpu.as_deref() != Some("software-2d"),
+        memory: hardware.memory,
+        network,
+        ssh_port,
+        tpm: hardware.tpm,
+        tpm_state: bundle.join(TPM).exists(),
+        machine: or(hardware.machine, &MACHINES),
+        nested_virt: hardware.nested_virt,
+        snd: hardware.snd.unwrap_or(true),
+        snd_short_steps: hardware.snd_short_steps.unwrap_or(true),
         disks,
         cdroms: cdroms.collect(),
-        mac: mac(bundle),
+        order,
+        mac: Mac::now(bundle),
     })
 }
 
-/// What this Mac has, with the room there is where `at` is.
-pub fn mac(at: &Path) -> Mac {
-    Mac {
-        cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        memory: mac_memory(),
-        free: free_space(at),
+/// The name of a hold in `vm.toml`, as limina reads it: one of 10 and more is in an older unit.
+fn edge_hold(value: Option<f64>) -> &'static str {
+    let Some(value) = value else {
+        return EDGE_HOLD[0].0;
+    };
+    if value.is_nan() || value <= 0.0 {
+        return "off";
+    }
+    if value >= 10.0 {
+        return match value as u32 {
+            50 => "light",
+            200 => "firm",
+            _ => "standard",
+        };
+    }
+    let holds = EDGE_HOLD.iter().filter(|(_, s)| *s > 0.0);
+    let off = |s: f64| (s - value).abs();
+    holds
+        .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
+        .map_or("standard", |(name, _)| name)
+}
+
+impl Definition {
+    fn network(&self) -> Net {
+        match self.networks.first() {
+            Some(n) if self.network_off.is_none() => match n.mode.as_deref() {
+                Some("bridged") => Net::Bridged {
+                    uplink: n.uplink.clone(),
+                },
+                _ => Net::Nat,
+            },
+            _ => Net::None,
+        }
+    }
+
+    fn ssh_port(&self) -> u16 {
+        let kept = self.network_off.as_ref().or(self.networks.first());
+        kept.map_or(0, |n| n.ssh_port)
+    }
+
+    /// Every drive in the order limina has the VM try them: those `[boot] order` names, then the
+    /// others, the disks before the CD-ROMs.
+    fn order(&self) -> Vec<Place> {
+        let disks = self.disks.iter().enumerate();
+        let cdroms = self.cdroms.iter().enumerate();
+        let mut left: Vec<(Place, &Path)> = disks
+            .map(|(index, d)| (Place::Disk { index }, d.path.as_path()))
+            .chain(cdroms.map(|(index, c)| (Place::Cdrom { index }, c.path.as_path())))
+            .collect();
+        let mut order = Vec::with_capacity(left.len());
+        for named in &self.boot.order {
+            if let Some(at) = left.iter().position(|(_, path)| path == named) {
+                order.push(left.remove(at).0);
+            }
+        }
+        order.extend(left.iter().map(|(place, _)| *place));
+        order
     }
 }
 
@@ -321,90 +508,68 @@ pub fn change(
     let (text, def) = definition(bundle)?;
     if hash(&text) != revision {
         return Err(Refusal::Conflict(
-            "The settings were changed somewhere else meanwhile. Look at them as they are now, \
-             and try again."
+            "The settings were changed somewhere else meanwhile. Revert to see them as they are \
+             now, and change them again."
                 .into(),
         ));
     }
     let mut doc: DocumentMut = text.parse().context("vm.toml does not parse")?;
-    let mut made = None;
-    match change {
-        Change::Set {
-            name,
-            cpus,
-            memory,
-            serial_console,
-            window,
-            screen,
-            ssh_port,
-        } => {
-            set(&mut doc, &def, name, cpus, memory, ssh_port)?;
-            if let Some(serial) = serial_console.filter(|s| *s != def.hardware.serial_console.now())
-            {
-                let name = match serial {
-                    SerialConsole::Off => "off",
-                    SerialConsole::Both => "both",
-                    SerialConsole::Only => "only",
-                };
-                put(
-                    section(&mut doc, "hardware")?,
-                    "serial_console",
-                    value(name),
-                );
-            }
-            if let Some(window) = window.filter(|w| *w != def.display.window()) {
-                set_window(&mut doc, &def, window)?;
-                if !window && def.boot.firmware.is_none() {
-                    copy_firmware(bundle, firmware)?;
-                }
-            }
-            if let Some(screen) = screen.filter(|s| *s != def.display.offscreen) {
-                doc.entry("display").or_insert(Item::Table(Table::new()));
-                put(section(&mut doc, "display")?, "offscreen", value(screen));
-            }
-        }
-        Change::GrowDisk { index, size } => {
-            let disk = def.disks.get(index).context("there is no such disk")?;
-            if let Some(why) = view(bundle, disk).fixed {
-                return Err(anyhow::anyhow!("The disk cannot be grown: {why}.").into());
-            }
-            // The definition does not say a disk's size.
-            return Ok(grow(&bundle.join(&disk.path), whole_mib(&size)?)?);
-        }
-        Change::NewDisk { size } => {
-            let size = whole_mib(&size)?;
-            let path = blank_path(bundle, &def);
-            create_blank(&bundle.join(&path), size)?;
-            made = Some(bundle.join(&path));
-            attach(&mut doc, "disk", &path)?;
-        }
-        Change::AttachDisk { path } => {
-            let path = image(bundle, &def, &path)?;
-            attach(&mut doc, "disk", &path)?;
-        }
-        Change::AttachCdrom { path } => {
-            let path = image(bundle, &def, &path)?;
-            attach(&mut doc, "cdrom", &path)?;
-        }
-        Change::DetachDisk { index: 0 } => {
-            let why = "The first disk is the one the VM starts from, so it cannot be detached.";
-            return Err(anyhow::anyhow!(why).into());
-        }
-        Change::DetachDisk { index } => {
-            let disk = def.disks.get(index).context("there is no such disk")?;
-            detach(&mut doc, "disk", index, &disk.path)?;
-        }
-        Change::DetachCdrom { index } => {
-            let cdrom = def.cdroms.get(index).context("there is no such CD-ROM")?;
-            detach(&mut doc, "cdrom", index, &cdrom.path)?;
-        }
+    set(&mut doc, &def, &change)?;
+    let plan = match &change.drives {
+        Some(drives) => set_drives(&mut doc, bundle, &def, drives)?,
+        None => Plan::default(),
+    };
+    if change.window == Some(false) && def.display.window() && def.boot.firmware.is_none() {
+        copy_firmware(bundle, firmware)?;
     }
     let text = doc.to_string();
-    let saved = parse(&text).and_then(|_| write(bundle, &text));
-    if let (Err(_), Some(blank)) = (&saved, made) {
-        let _ = std::fs::remove_file(blank);
+    parse(&text)?;
+
+    // What cannot be undone comes first, and nothing is written unless all of it went through.
+    let mut grown = Vec::new();
+    for (path, size) in &plan.grow {
+        if let Err(e) = grow(path, *size) {
+            return Err(e.context(grew(&grown)).into());
+        }
+        grown.push(path.display().to_string());
     }
-    Ok(saved?)
+    let mut made = Vec::new();
+    let saved = plan
+        .make
+        .iter()
+        .try_for_each(|(path, size)| {
+            create_blank(path, *size)?;
+            made.push(path);
+            Ok(())
+        })
+        .and_then(|()| write(bundle, &text));
+    if let Err(e) = saved {
+        for blank in made {
+            let _ = std::fs::remove_file(blank);
+        }
+        return Err(e.context(grew(&grown)).into());
+    }
+    if change.reset_tpm {
+        match std::fs::remove_file(bundle.join(TPM)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                let why = "The settings were saved, but the TPM could not be reset";
+                return Err(anyhow::Error::new(e).context(why).into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// What a save that failed had done by then.
+fn grew(disks: &[String]) -> String {
+    if disks.is_empty() {
+        return "Nothing was changed".into();
+    }
+    format!(
+        "No setting was saved, but these disks were grown, which cannot be undone: {}",
+        disks.join(", ")
+    )
 }
 
 /// Say whether the VM has a window, and with that whether it needs Atrium's copy of the firmware.
@@ -527,39 +692,136 @@ fn entries<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOfTab
     Ok(item.as_array_of_tables_mut().expect("just made one"))
 }
 
-fn set(
-    doc: &mut DocumentMut,
-    def: &Definition,
-    name: Option<String>,
-    cpus: Option<u8>,
-    memory: Option<String>,
-    ssh_port: Option<u16>,
-) -> Result<()> {
-    if let Some(name) = name {
+fn set(doc: &mut DocumentMut, def: &Definition, change: &Change) -> Result<()> {
+    if let Some(name) = &change.name {
         let name = name.trim();
         ensure!(
             name.chars().count() <= 100 && !name.chars().any(char::is_control),
             "A name is one line of up to 100 characters."
         );
-        let identity = section(doc, "identity")?;
-        if name.is_empty() {
-            identity.remove("name");
-        } else {
-            put(identity, "name", value(name));
-        }
+        put_or_remove(section(doc, "identity")?, "name", name);
     }
-    if let Some(cpus) = cpus {
+    if let Some(colour) = &change.colour {
+        ensure!(
+            colour.is_empty() || COLOURS.contains(&colour.as_str()),
+            "{colour:?} is not one of limina's colours."
+        );
+        put_or_remove(section(doc, "identity")?, "colour", colour);
+    }
+    if let Some(cpus) = change.cpus {
         ensure!(cpus > 0, "A VM needs at least one virtual CPU.");
         put(section(doc, "hardware")?, "cpus", value(i64::from(cpus)));
     }
-    if let Some(memory) = memory {
-        memory_mib(&memory)?;
+    if let Some(memory) = &change.memory {
+        memory_mib(memory)?;
         put(section(doc, "hardware")?, "memory", value(memory.trim()));
     }
-    if let Some(port) = ssh_port {
+    let serial = change.serial_console;
+    if let Some(serial) = serial.filter(|s| *s != def.hardware.serial_console.now()) {
+        let name = match serial {
+            SerialConsole::Off => "off",
+            SerialConsole::Both => "both",
+            SerialConsole::Only => "only",
+        };
+        put(section(doc, "hardware")?, "serial_console", value(name));
+    }
+    for (key, want, now, choices) in [
+        (
+            "hardware.cpu_reclaim",
+            &change.cpu_reclaim,
+            &def.hardware.cpu_reclaim,
+            &CPU_RECLAIM[..],
+        ),
+        (
+            "hardware.reclaim",
+            &change.reclaim,
+            &def.hardware.reclaim,
+            &RECLAIM,
+        ),
+        (
+            "hardware.ipa_granule",
+            &change.ipa_granule,
+            &def.hardware.ipa_granule,
+            &PAGES,
+        ),
+        (
+            "hardware.machine",
+            &change.machine,
+            &def.hardware.machine,
+            &MACHINES,
+        ),
+        ("display.notch", &change.notch, &def.display.notch, &NOTCH),
+    ] {
+        let Some(want) = want else { continue };
         ensure!(
-            def.networks.first().is_some_and(Network::is_nat),
-            "This VM has no network with an SSH port."
+            choices.contains(&want.as_str()),
+            "{want:?} is not one of {}.",
+            choices.join(", ")
+        );
+        if want != now.as_deref().unwrap_or(choices[0]) {
+            put_at(doc, key, value(want))?;
+        }
+    }
+    if let Some(size) = &change.resolution {
+        let fixed = size
+            .split_once('x')
+            .and_then(|(w, h)| Some(w.parse::<u32>().ok()?.min(h.parse::<u32>().ok()?)));
+        ensure!(
+            size == "host" || size == "dynamic" || fixed.is_some_and(|least| least >= 64),
+            "{size:?} is not a resolution. Use one such as \"1920x1080\"."
+        );
+        if size != def.display.resolution.as_deref().unwrap_or("host") {
+            put_at(doc, "display.resolution", value(size))?;
+        }
+    }
+    if let Some(hold) = &change.edge_hold {
+        let (name, seconds) = EDGE_HOLD
+            .iter()
+            .find(|(name, _)| name == hold)
+            .with_context(|| format!("{hold:?} is not one of limina's holds."))?;
+        if *name != edge_hold(def.display.edge_resistance) {
+            put_at(doc, "display.edge-resistance", value(*seconds))?;
+        }
+    }
+    ensure!(
+        change.nested_virt != Some(true) || def.hardware.nested_virt || crate::mac::nested(),
+        "A guest can run VMs of its own only on a Mac with an M3 or later."
+    );
+    for (key, want, now) in [
+        ("hardware.tpm", change.tpm, def.hardware.tpm),
+        (
+            "hardware.nested_virt",
+            change.nested_virt,
+            def.hardware.nested_virt,
+        ),
+        (
+            "hardware.snd_short_steps",
+            change.snd_short_steps,
+            def.hardware.snd_short_steps.unwrap_or(true),
+        ),
+        (
+            "display.metal_transport",
+            change.metal_transport,
+            def.display.metal_transport,
+        ),
+        ("display.offscreen", change.screen, def.display.offscreen),
+    ] {
+        if let Some(want) = want.filter(|w| *w != now) {
+            put_at(doc, key, value(want))?;
+        }
+    }
+    if let Some(window) = change.window.filter(|w| *w != def.display.window()) {
+        set_window(doc, def, window)?;
+    }
+    let now = def.network();
+    let net = change.network.as_ref().unwrap_or(&now);
+    if *net != now {
+        set_network(doc, def, net)?;
+    }
+    if let Some(port) = change.ssh_port {
+        ensure!(
+            *net == Net::Nat,
+            "Only a VM with a NAT network has an SSH port on the Mac."
         );
         ensure!(
             port == 0 || port >= 1024,
@@ -569,6 +831,209 @@ fn set(
         put(net, "ssh_port", value(i64::from(port)));
     }
     Ok(())
+}
+
+/// Turn the network off, on, or to another kind. One that is off keeps its entry, with its MAC and
+/// SSH port, under `[network_off]`.
+fn set_network(doc: &mut DocumentMut, def: &Definition, net: &Net) -> Result<()> {
+    let (mode, uplink) = match net {
+        Net::None => {
+            let list = entries(doc, "network")?;
+            let mut entry = list.get(0).context("no network")?.clone();
+            list.remove(0);
+            if list.is_empty() {
+                doc.remove("network");
+            }
+            entry.set_position(None);
+            doc.insert("network_off", Item::Table(entry));
+            return Ok(());
+        }
+        Net::Nat => ("nat", None),
+        Net::Bridged { uplink } => {
+            let uplink = uplink.as_deref().unwrap_or_default();
+            ensure!(
+                !uplink.is_empty() && uplink.chars().all(|c| c.is_ascii_alphanumeric()),
+                "Choose the Mac's interface the VM is to be bridged onto."
+            );
+            ("bridged", Some(uplink))
+        }
+    };
+    if def.network_off.is_some() || def.networks.is_empty() {
+        let kept = doc.remove("network_off").and_then(|n| n.into_table().ok());
+        let mut entry = kept.unwrap_or_else(|| {
+            let mut entry = Table::new();
+            entry.insert("mac", value(mac_for(&def.identity.uuid)));
+            entry.insert("ssh_port", value(0));
+            entry
+        });
+        entry.set_position(None);
+        let list = entries(doc, "network")?;
+        let mut others: Vec<Table> = list.iter().cloned().collect();
+        // Where each stood in the file would otherwise decide which is first.
+        others.iter_mut().for_each(|t| t.set_position(None));
+        *list = std::iter::once(entry).chain(others).collect();
+    }
+    let entry = entries(doc, "network")?.get_mut(0).context("no network")?;
+    put(entry, "mode", value(mode));
+    match uplink {
+        Some(uplink) => put(entry, "uplink", value(uplink)),
+        None => {
+            entry.remove("uplink");
+        }
+    }
+    Ok(())
+}
+
+/// The MAC limina gives a VM: made from its id, so it is the same each time.
+fn mac_for(uuid: &str) -> String {
+    let hash = uuid.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    let mut mac = [0; 6];
+    mac.copy_from_slice(&hash.to_be_bytes()[2..]);
+    mac[0] = mac[0] & 0xfe | 0x02;
+    mac.map(|b| format!("{b:02x}")).join(":")
+}
+
+/// What is to be done to disk images for a change to the drives.
+#[derive(Default)]
+struct Plan {
+    grow: Vec<(PathBuf, u64)>,
+    make: Vec<(PathBuf, u64)>,
+}
+
+/// Write the drives the VM is to have, and their order, into `doc`.
+fn set_drives(
+    doc: &mut DocumentMut,
+    bundle: &Path,
+    def: &Definition,
+    drives: &[Drive],
+) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let (mut disks, mut cdroms) = (Vec::new(), Vec::new());
+    for drive in drives {
+        let (kept, index, path) = match drive {
+            Drive::Disk { index, .. } => {
+                (&mut disks, *index, def.disks.get(*index).map(|d| &d.path))
+            }
+            Drive::Cdrom { index } => {
+                (&mut cdroms, *index, def.cdroms.get(*index).map(|c| &c.path))
+            }
+            _ => continue,
+        };
+        ensure!(
+            path.is_some() && !kept.contains(&index),
+            "There is no such drive, or it is there twice."
+        );
+        kept.push(index);
+    }
+    ensure!(
+        def.disks.is_empty() || disks.contains(&0),
+        "The first disk is the one the VM starts from, so it cannot be detached."
+    );
+    // By path, as `vm.toml` names them.
+    let kept_disks = disks.iter().map(|i| def.disks[*i].path.clone());
+    let mut attached: Vec<PathBuf> = kept_disks
+        .chain(cdroms.iter().map(|i| def.cdroms[*i].path.clone()))
+        .collect();
+    let (mut new_disks, mut new_cdroms, mut order) = (Vec::new(), Vec::new(), Vec::new());
+    for drive in drives {
+        let path = match drive {
+            Drive::Cdrom { index } => def.cdroms[*index].path.clone(),
+            Drive::Disk { index, size } => {
+                let disk = &def.disks[*index];
+                if let Some(size) = size {
+                    if let Some(why) = view(bundle, disk).fixed {
+                        anyhow::bail!("{} cannot be grown: {why}.", disk.path.display());
+                    }
+                    plan.grow.push((bundle.join(&disk.path), whole_mib(size)?));
+                }
+                disk.path.clone()
+            }
+            Drive::NewDisk { size } => {
+                let size = whole_mib(size)?;
+                let path = blank_path(bundle, def, &attached);
+                plan.make.push((bundle.join(&path), size));
+                new_disks.push(path.clone());
+                attached.push(path.clone());
+                path
+            }
+            Drive::AttachDisk { path } => {
+                let path = image(bundle, &attached, path)?;
+                new_disks.push(path.clone());
+                attached.push(path.clone());
+                path
+            }
+            Drive::AttachCdrom { path } => {
+                let path = image(bundle, &attached, path)?;
+                new_cdroms.push(path.clone());
+                attached.push(path.clone());
+                path
+            }
+        };
+        order.push(path);
+    }
+    let mut usual = Vec::new();
+    disks.sort_unstable();
+    cdroms.sort_unstable();
+    usual.extend(disks.iter().map(|i| def.disks[*i].path.clone()));
+    usual.extend(new_disks.iter().cloned());
+    usual.extend(cdroms.iter().map(|i| def.cdroms[*i].path.clone()));
+    usual.extend(new_cdroms.iter().cloned());
+
+    for (kind, had, kept, new) in [
+        ("disk", def.disks.len(), &disks, &new_disks),
+        ("cdrom", def.cdroms.len(), &cdroms, &new_cdroms),
+    ] {
+        if had == kept.len() && new.is_empty() {
+            continue;
+        }
+        let list = entries(doc, kind)?;
+        for gone in (0..had).rev().filter(|i| !kept.contains(i)) {
+            list.remove(gone);
+        }
+        for path in new {
+            let mut entry = Table::new();
+            entry.insert("path", value(text_of(path)?));
+            if kind == "disk" {
+                entry.insert("ro", value(false));
+            }
+            list.push(entry);
+        }
+        if list.is_empty() {
+            doc.remove(kind);
+        }
+    }
+    if order == usual {
+        if !def.boot.order.is_empty() {
+            section(doc, "boot")?.remove("order");
+        }
+    } else if order != def.boot.order {
+        let paths: Vec<&str> = order.iter().map(|p| text_of(p)).collect::<Result<_>>()?;
+        put_at(doc, "boot.order", value(toml_edit::Array::from_iter(paths)))?;
+    }
+    Ok(plan)
+}
+
+fn text_of(path: &Path) -> Result<&str> {
+    path.to_str()
+        .context("vm.toml cannot name a path that is not UTF-8")
+}
+
+/// Set `section.key`, where there may be no such section yet.
+fn put_at(doc: &mut DocumentMut, at: &str, new: Item) -> Result<()> {
+    let (table, key) = at.split_once('.').expect("a section and a key");
+    doc.entry(table).or_insert(Item::Table(Table::new()));
+    put(section(doc, table)?, key, new);
+    Ok(())
+}
+
+fn put_or_remove(table: &mut dyn TableLike, key: &str, text: &str) {
+    if text.is_empty() {
+        table.remove(key);
+    } else {
+        put(table, key, value(text));
+    }
 }
 
 /// Set `key`, keeping the comment beside it.
@@ -584,50 +1049,6 @@ fn put(table: &mut dyn TableLike, key: &str, mut new: Item) {
         None => {
             table.insert(key, new);
         }
-    }
-}
-
-fn attach(doc: &mut DocumentMut, kind: &str, path: &Path) -> Result<()> {
-    let path = path
-        .to_str()
-        .context("vm.toml cannot name a path that is not UTF-8")?;
-    let mut entry = Table::new();
-    entry.insert("path", value(path));
-    if kind == "disk" {
-        entry.insert("ro", value(false));
-    }
-    entries(doc, kind)?.push(entry);
-    Ok(())
-}
-
-/// Take a drive out, and its place in the start order with it.
-fn detach(doc: &mut DocumentMut, kind: &str, index: usize, path: &Path) -> Result<()> {
-    let list = entries(doc, kind)?;
-    list.remove(index);
-    if list.is_empty() {
-        doc.remove(kind);
-    }
-    let Some(boot) = doc.get_mut("boot").and_then(Item::as_table_like_mut) else {
-        return Ok(());
-    };
-    let Some(order) = boot.get_mut("order").and_then(Item::as_array_mut) else {
-        return Ok(());
-    };
-    let place = order
-        .iter()
-        .position(|p| p.as_str().map(Path::new) == Some(path));
-    if let Some(at) = place {
-        order.remove(at);
-    }
-    if order.is_empty() {
-        boot.remove("order");
-    }
-    Ok(())
-}
-
-impl Network {
-    fn is_nat(&self) -> bool {
-        self.mode.as_deref().is_none_or(|m| m == "nat")
     }
 }
 
@@ -685,7 +1106,7 @@ impl Qcow2 {
 
 /// An image on this Mac to attach, as `vm.toml` is to name it: by its place in the bundle when it
 /// is in there, so it goes along when the VM is moved.
-fn image(bundle: &Path, def: &Definition, path: &Path) -> Result<PathBuf> {
+fn image(bundle: &Path, attached: &[PathBuf], path: &Path) -> Result<PathBuf> {
     ensure!(
         path.is_absolute(),
         "Give the whole path of a file on the Mac, starting with /."
@@ -700,8 +1121,6 @@ fn image(bundle: &Path, def: &Definition, path: &Path) -> Result<PathBuf> {
         "{} is not a file.",
         path.display()
     );
-    let attached = def.disks.iter().map(|d| &d.path);
-    let attached = attached.chain(def.cdroms.iter().map(|c| &c.path));
     for other in attached {
         ensure!(
             bundle.join(other).canonicalize().ok().as_ref() != Some(&at),
@@ -722,7 +1141,7 @@ fn image(bundle: &Path, def: &Definition, path: &Path) -> Result<PathBuf> {
 }
 
 /// `disks/data.raw`, or the next number, past any file there is or that the definition names.
-fn blank_path(bundle: &Path, def: &Definition) -> PathBuf {
+fn blank_path(bundle: &Path, def: &Definition, attached: &[PathBuf]) -> PathBuf {
     (1..)
         .map(|n| match n {
             1 => PathBuf::from("disks/data.raw"),
@@ -730,7 +1149,9 @@ fn blank_path(bundle: &Path, def: &Definition) -> PathBuf {
         })
         .find(|p| {
             let at = bundle.join(p);
-            !at.exists() && !def.disks.iter().any(|d| bundle.join(&d.path) == at)
+            !at.exists()
+                && !attached.contains(p)
+                && !def.disks.iter().any(|d| bundle.join(&d.path) == at)
         })
         .expect("an unbounded range has a free name")
 }
@@ -824,33 +1245,6 @@ fn number_and_unit(text: &str) -> Option<(u64, String)> {
     Some((number.parse().ok()?, unit.to_string()))
 }
 
-fn mac_memory() -> Option<u64> {
-    let mut bytes = 0u64;
-    let mut len = size_of::<u64>();
-    // SAFETY: the name is NUL-terminated, and `len` is the size of what is written to.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut bytes).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0).then_some(bytes)
-}
-
-fn free_space(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `path` is NUL-terminated, and `st` is read only after a call that filled it.
-    let st = unsafe {
-        let mut st = std::mem::zeroed::<libc::statfs>();
-        (libc::statfs(path.as_ptr(), &mut st) == 0).then_some(st)?
-    };
-    Some(st.f_bavail.saturating_mul(u64::from(st.f_bsize)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,7 +1321,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     #[test]
     fn a_save_changes_what_was_asked_and_nothing_else_in_the_file() {
         let vm = Vm::new();
-        vm.change(r#"{"do":"set","name":" New ","cpus":2,"memory":"4 GB","ssh_port":2230}"#)
+        vm.change(r#"{"name":" New ","cpus":2,"memory":"4 GB","ssh_port":2230}"#)
             .unwrap();
         let want = TOML
             .replace("\"Box\"", "\"New\"")
@@ -935,7 +1329,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             .replace("\"8G\"", "\"4 GB\"")
             .replace("ssh_port = 0", "ssh_port = 2230");
         assert_eq!(vm.toml(), want);
-        vm.change(r#"{"do":"set","name":""}"#).unwrap();
+        vm.change(r#"{"name":""}"#).unwrap();
         assert_eq!(read(vm.0.path()).unwrap().name, None);
     }
 
@@ -946,14 +1340,12 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             read(vm.0.path()).unwrap().serial_console,
             SerialConsole::Only
         );
-        vm.change(r#"{"do":"set","serial_console":"only"}"#)
-            .unwrap();
+        vm.change(r#"{"serial_console":"only"}"#).unwrap();
         assert!(
             vm.toml().contains("serial_console = true"),
             "nothing changed"
         );
-        vm.change(r#"{"do":"set","serial_console":"both"}"#)
-            .unwrap();
+        vm.change(r#"{"serial_console":"both"}"#).unwrap();
         assert!(vm.toml().contains("serial_console = \"both\""));
     }
 
@@ -961,10 +1353,10 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     fn a_vm_without_a_window_has_its_firmware_and_one_with_has_it_gone() {
         let vm = Vm::new();
         assert!(read(vm.0.path()).unwrap().window, "limina's default");
-        vm.change(r#"{"do":"set","window":true}"#).unwrap();
+        vm.change(r#"{"window":true}"#).unwrap();
         assert_eq!(vm.toml(), TOML, "nothing changed");
 
-        vm.change(r#"{"do":"set","window":false}"#).unwrap();
+        vm.change(r#"{"window":false}"#).unwrap();
         assert!(!read(vm.0.path()).unwrap().window);
         assert!(vm.toml().contains("firmware = \"atrium-efi.fd\""));
         let copy = vm.0.path().join(FIRMWARE);
@@ -975,7 +1367,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         refresh_firmware(vm.0.path(), Some(&newer)).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
 
-        vm.change(r#"{"do":"set","window":true}"#).unwrap();
+        vm.change(r#"{"window":true}"#).unwrap();
         assert!(!vm.toml().contains("firmware"), "{}", vm.toml());
         refresh_firmware(vm.0.path(), None).unwrap();
     }
@@ -984,14 +1376,13 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     fn a_vm_without_a_window_can_have_a_screen() {
         let vm = Vm::new();
         assert!(!read(vm.0.path()).unwrap().screen, "limina's default");
-        vm.change(r#"{"do":"set","screen":false}"#).unwrap();
+        vm.change(r#"{"screen":false}"#).unwrap();
         assert_eq!(vm.toml(), TOML, "nothing changed");
-        vm.change(r#"{"do":"set","window":false,"screen":true}"#)
-            .unwrap();
+        vm.change(r#"{"window":false,"screen":true}"#).unwrap();
         let now = read(vm.0.path()).unwrap();
         assert!(now.screen && !now.window);
         assert!(vm.toml().contains("offscreen = true"));
-        vm.change(r#"{"do":"set","screen":false}"#).unwrap();
+        vm.change(r#"{"screen":false}"#).unwrap();
         assert!(!read(vm.0.path()).unwrap().screen);
     }
 
@@ -999,8 +1390,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     fn a_firmware_someone_chose_stays() {
         let vm = Vm::with(&TOML.replace("[boot]", "[boot]\nfirmware = \"mine.fd\""));
         for window in [false, true] {
-            vm.change(&format!(r#"{{"do":"set","window":{window}}}"#))
-                .unwrap();
+            vm.change(&format!(r#"{{"window":{window}}}"#)).unwrap();
             assert!(vm.toml().contains("firmware = \"mine.fd\""));
         }
         assert!(!vm.0.path().join(FIRMWARE).exists());
@@ -1010,22 +1400,29 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     fn values_limina_would_not_take_are_refused() {
         let vm = Vm::new();
         for bad in [
-            r#"{"do":"set","cpus":0}"#,
-            r#"{"do":"set","memory":"lots"}"#,
-            r#"{"do":"set","memory":"0"}"#,
-            r#"{"do":"set","memory":"99999999999999999999G"}"#,
-            r#"{"do":"set","ssh_port":80}"#,
-            r#"{"do":"set","name":"a\nb"}"#,
-            r#"{"do":"new-disk","size":"32"}"#,
-            r#"{"do":"new-disk","size":"99999999T"}"#,
-            r#"{"do":"grow-disk","index":0,"size":"3M"}"#,
-            r#"{"do":"grow-disk","index":0,"size":"4M"}"#,
-            r#"{"do":"grow-disk","index":9,"size":"9M"}"#,
-            r#"{"do":"detach-disk","index":0}"#,
-            r#"{"do":"detach-disk","index":2}"#,
-            r#"{"do":"attach-disk","path":"disks/x.raw"}"#,
-            r#"{"do":"attach-cdrom","path":"/nowhere.iso"}"#,
-            r#"{"do":"attach-cdrom","path":"/dev/null"}"#,
+            r#"{"cpus":0}"#,
+            r#"{"memory":"lots"}"#,
+            r#"{"memory":"0"}"#,
+            r#"{"memory":"99999999999999999999G"}"#,
+            r#"{"ssh_port":80}"#,
+            r#"{"name":"a\nb"}"#,
+            r#"{"colour":"red"}"#,
+            r#"{"reclaim":"some"}"#,
+            r#"{"resolution":"1920"}"#,
+            r#"{"resolution":"20x20"}"#,
+            r#"{"edge_hold":"hard"}"#,
+            r#"{"network":{"mode":"bridged","uplink":null}}"#,
+            r#"{"network":{"mode":"bridged","uplink":"en0 x"}}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"new-disk","size":"32"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"new-disk","size":"99999999T"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0,"size":"3M"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0,"size":"4M"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":9,"size":"9M"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":1}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":0}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"attach-disk","path":"disks/x.raw"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"attach-cdrom","path":"/nowhere.iso"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"attach-cdrom","path":"/dev/null"}]}"#,
         ] {
             assert!(vm.change(bad).is_err(), "{bad}");
         }
@@ -1038,8 +1435,11 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     fn a_change_to_something_else_than_was_shown_is_refused() {
         let vm = Vm::new();
         let shown = read(vm.0.path()).unwrap().revision;
-        vm.change(r#"{"do":"detach-disk","index":1}"#).unwrap();
-        let again = Change::DetachDisk { index: 1 };
+        vm.change(r#"{"cpus":2}"#).unwrap();
+        let again = Change {
+            cpus: Some(3),
+            ..Change::default()
+        };
         assert!(matches!(
             change(vm.0.path(), &shown, again, None),
             Err(Refusal::Conflict(_))
@@ -1054,22 +1454,24 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         std::fs::write(run.join("snapshot.bin"), "").unwrap();
         assert_eq!(read(vm.0.path()).unwrap().open, Open::Outside);
         for kept in [
-            r#"{"do":"set","cpus":2}"#,
-            r#"{"do":"set","serial_console":"both"}"#,
-            r#"{"do":"set","window":false}"#,
-            r#"{"do":"set","screen":true}"#,
-            r#"{"do":"grow-disk","index":0,"size":"1G"}"#,
-            r#"{"do":"detach-cdrom","index":0}"#,
+            r#"{"cpus":2}"#,
+            r#"{"network":{"mode":"none"}}"#,
+            r#"{"reset_tpm":true}"#,
+            r#"{"serial_console":"both"}"#,
+            r#"{"window":false}"#,
+            r#"{"screen":true}"#,
+            r#"{"drives":[{"kind":"disk","index":0,"size":"1G"}]}"#,
+            r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":1}]}"#,
         ] {
             assert!(vm.change(kept).unwrap_err().starts_with("conflict"));
         }
-        vm.change(r#"{"do":"set","name":"Two","ssh_port":2230}"#)
+        vm.change(r#"{"name":"Two","ssh_port":2230,"colour":"mint","reclaim":"light"}"#)
             .unwrap();
 
         let lock = File::create(run.join("lock")).unwrap();
         lock.lock().unwrap();
         assert_eq!(read(vm.0.path()).unwrap().open, Open::Nothing);
-        let renamed = vm.change(r#"{"do":"set","name":"Three"}"#);
+        let renamed = vm.change(r#"{"name":"Three"}"#);
         assert!(renamed.unwrap_err().starts_with("conflict"));
         let len = std::fs::metadata(vm.0.path().join("disks/root.raw"))
             .unwrap()
@@ -1085,11 +1487,11 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         let worker = File::open(&root).unwrap();
         worker.lock().unwrap();
         assert!(
-            vm.change(r#"{"do":"grow-disk","index":0,"size":"8M"}"#)
+            vm.change(r#"{"drives":[{"kind":"disk","index":0,"size":"8M"}]}"#)
                 .is_err()
         );
         drop(worker);
-        vm.change(r#"{"do":"grow-disk","index":0,"size":"8M"}"#)
+        vm.change(r#"{"drives":[{"kind":"disk","index":0,"size":"8M"}]}"#)
             .unwrap();
         let bytes = std::fs::read(&root).unwrap();
         assert_eq!(bytes.len(), 8 << 20);
@@ -1103,20 +1505,23 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     #[test]
     fn drives_come_and_go_with_their_place_in_the_start_order() {
         let vm = Vm::new();
-        vm.change(r#"{"do":"new-disk","size":"32G"}"#).unwrap();
-        vm.change(r#"{"do":"new-disk","size":"1G"}"#).unwrap();
+        vm.change(r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":1},{"kind":"cdrom","index":0},{"kind":"new-disk","size":"32G"},{"kind":"new-disk","size":"1G"}]}"#).unwrap();
+        assert_eq!(
+            read(vm.0.path()).unwrap().order[2],
+            Place::Cdrom { index: 0 },
+            "as listed, not as vm.toml has them"
+        );
         let now = read(vm.0.path()).unwrap();
         assert_eq!(now.disks[2].path, Path::new("disks/data.raw"));
         assert_eq!(now.disks[2].size, Some(32 << 30));
         assert!(now.disks[2].allocated.unwrap() < 1 << 20, "it is sparse");
         assert_eq!(now.disks[3].path, Path::new("disks/data-2.raw"));
 
-        vm.change(r#"{"do":"detach-disk","index":1}"#).unwrap();
-        vm.change(r#"{"do":"detach-cdrom","index":0}"#).unwrap();
+        vm.change(r#"{"drives":[{"kind":"disk","index":2},{"kind":"disk","index":0}]}"#)
+            .unwrap();
         let toml = vm.toml();
         assert!(
-            toml.contains(r#"order = [ "disks/root.raw"]"#)
-                || toml.contains(r#"order = ["disks/root.raw"]"#),
+            toml.contains(r#"order = ["disks/data.raw", "disks/root.raw"]"#),
             "{toml}"
         );
         assert!(
@@ -1127,6 +1532,142 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             vm.0.path().join("disks/two.raw").exists(),
             "the image stays"
         );
+        vm.change(r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":1}]}"#)
+            .unwrap();
+        assert!(
+            !vm.toml().contains("order"),
+            "the usual order is not written"
+        );
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_disk_and_says_which_grew() {
+        let vm = Vm::new();
+        let worker = File::open(vm.0.path().join("disks/two.raw")).unwrap();
+        worker.lock().unwrap();
+        let why = vm
+            .change(r#"{"cpus":2,"drives":[{"kind":"new-disk","size":"1G"},{"kind":"disk","index":0,"size":"8M"},{"kind":"disk","index":1,"size":"8M"}]}"#)
+            .unwrap_err();
+        assert!(
+            why.contains("were grown") && why.contains("root.raw"),
+            "{why}"
+        );
+        assert_eq!(vm.toml(), TOML);
+        assert!(!vm.0.path().join("disks/data.raw").exists());
+        let why = vm
+            .change(
+                r#"{"drives":[{"kind":"disk","index":0},{"kind":"disk","index":1,"size":"9M"}]}"#,
+            )
+            .unwrap_err();
+        assert!(why.starts_with("Nothing was changed"), "{why}");
+    }
+
+    #[test]
+    fn every_setting_reads_as_limina_has_it_and_back_as_it_was_set() {
+        let vm = Vm::new();
+        let shown = |vm: &Vm| {
+            let mut now = serde_json::to_value(read(vm.0.path()).unwrap()).unwrap();
+            for other in ["revision", "location", "disks", "cdroms", "order", "mac"] {
+                now.as_object_mut().unwrap().remove(other);
+            }
+            now
+        };
+        let mut want = serde_json::json!({
+            "open": "all", "name": "Box", "folder": vm.0.path().file_stem().unwrap().to_str(),
+            "colour": null, "cpus": 4, "cpu_reclaim": "disabled", "memory": "8G",
+            "reclaim": "moderate", "ipa_granule": "4k", "serial_console": "off", "window": true,
+            "screen": false, "resolution": "host", "notch": "avoid", "edge_hold": "standard",
+            "metal_transport": false, "metal_possible": true, "network": {"mode": "nat"},
+            "ssh_port": 0, "tpm": false, "tpm_state": false, "machine": "acpi",
+            "nested_virt": false, "snd": true, "snd_short_steps": true,
+        });
+        assert_eq!(shown(&vm), want);
+        let same = r#"{"cpu_reclaim":"disabled","reclaim":"moderate","ipa_granule":"4k","resolution":"host","notch":"avoid","edge_hold":"standard","metal_transport":false,"network":{"mode":"nat"},"tpm":false,"machine":"acpi","nested_virt":false,"snd_short_steps":true}"#;
+        vm.change(same).unwrap();
+        assert_eq!(vm.toml(), TOML, "a default is not written");
+
+        let set = serde_json::json!({
+            "colour": "teal", "cpu_reclaim": "light", "reclaim": "aggressive",
+            "ipa_granule": "16k", "resolution": "1920x1080", "notch": "extend",
+            "edge_hold": "firm", "metal_transport": true, "tpm": true, "machine": "device-tree",
+            "snd_short_steps": false,
+        });
+        vm.change(&set.to_string()).unwrap();
+        want.as_object_mut()
+            .unwrap()
+            .extend(set.as_object().unwrap().clone());
+        assert_eq!(shown(&vm), want);
+        assert!(vm.toml().contains("edge-resistance = 0.6"));
+        vm.change(r#"{"colour":""}"#).unwrap();
+        assert!(!vm.toml().contains("colour"));
+    }
+
+    #[test]
+    fn an_older_edge_hold_reads_as_limina_reads_it() {
+        for (value, name) in [
+            (0.0, "off"),
+            (-1.0, "off"),
+            (0.1, "light"),
+            (0.3, "standard"),
+            (5.0, "firm"),
+            (50.0, "light"),
+            (100.0, "standard"),
+            (200.0, "firm"),
+        ] {
+            assert_eq!(edge_hold(Some(value)), name, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_network_turned_off_comes_back_as_it_was() {
+        let vm = Vm::with(&TOML.replace("ssh_port = 0", "ssh_port = 2230 # mine\nlater = 1"));
+        vm.change(r#"{"network":{"mode":"none"}}"#).unwrap();
+        let toml = vm.toml();
+        assert!(
+            toml.contains("[network_off]") && !toml.contains("[[network]]"),
+            "{toml}"
+        );
+        assert_eq!(read(vm.0.path()).unwrap().network, Net::None);
+        assert!(vm.change(r#"{"ssh_port":2240}"#).is_err(), "nothing has it");
+
+        vm.change(r#"{"network":{"mode":"bridged","uplink":"en0"}}"#)
+            .unwrap();
+        let toml = vm.toml();
+        for kept in ["02:00:00:00:00:01", "ssh_port = 2230 # mine", "later = 1"] {
+            assert!(toml.contains(kept), "{toml}");
+        }
+        assert!(!toml.contains("network_off"));
+        vm.change(r#"{"network":{"mode":"nat"},"ssh_port":2240}"#)
+            .unwrap();
+        let now = read(vm.0.path()).unwrap();
+        assert_eq!((now.network, now.ssh_port), (Net::Nat, 2240));
+        assert!(!vm.toml().contains("uplink"));
+    }
+
+    #[test]
+    fn a_vm_without_a_network_gets_one_with_liminas_mac() {
+        let at = TOML.find("[[network]]").unwrap();
+        let end = TOML.find("[boot]").unwrap();
+        let mut toml = TOML.to_string();
+        toml.replace_range(at..end, "");
+        let vm = Vm::with(&toml);
+        assert_eq!(read(vm.0.path()).unwrap().network, Net::None);
+        vm.change(r#"{"network":{"mode":"nat"}}"#).unwrap();
+        assert!(vm.toml().contains(&mac_for("u")), "{}", vm.toml());
+        // As limina's own mac_for_uuid works it out.
+        assert_eq!(mac_for("u"), "ea:4c:86:02:00:f0");
+    }
+
+    #[test]
+    fn a_tpm_is_reset_by_a_save() {
+        let vm = Vm::new();
+        std::fs::write(vm.0.path().join(TPM), "sealed").unwrap();
+        assert!(read(vm.0.path()).unwrap().tpm_state);
+        assert!(vm.change(r#"{"cpus":0,"reset_tpm":true}"#).is_err());
+        assert!(vm.0.path().join(TPM).exists(), "nothing was saved");
+        vm.change(r#"{"reset_tpm":true}"#).unwrap();
+        assert!(!vm.0.path().join(TPM).exists());
+        vm.change(r#"{"reset_tpm":true}"#).unwrap();
     }
 
     #[test]
@@ -1134,7 +1675,16 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         let vm = Vm::with(&TOML.replace("[[cdrom]]\npath = \"cd.iso\"\n", ""));
         let within = |name: &str| vm.0.path().join(name).display().to_string();
         let attach = |kind: &str, path: &str| {
-            vm.change(&format!(r#"{{"do":"attach-{kind}","path":"{path}"}}"#))
+            let now = read(vm.0.path()).unwrap();
+            let drive = |p: &Place| match p {
+                Place::Disk { index } => format!(r#"{{"kind":"disk","index":{index}}}"#),
+                Place::Cdrom { index } => format!(r#"{{"kind":"cdrom","index":{index}}}"#),
+            };
+            let had: Vec<String> = now.order.iter().map(drive).collect();
+            vm.change(&format!(
+                r#"{{"drives":[{},{{"kind":"attach-{kind}","path":"{path}"}}]}}"#,
+                had.join(",")
+            ))
         };
         attach("cdrom", &within("cd.iso")).unwrap();
         assert_eq!(
@@ -1172,10 +1722,11 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             "config_version = 1\ncdrom = []\ndisk = [{ path = \"disks/root.raw\" }, { path = \"disks/two.raw\" }]",
         );
         let vm = Vm::with(&toml);
-        vm.change(r#"{"do":"detach-disk","index":1}"#).unwrap();
         let iso = vm.0.path().join("cd.iso").display().to_string();
-        vm.change(&format!(r#"{{"do":"attach-cdrom","path":"{iso}"}}"#))
-            .unwrap();
+        vm.change(&format!(
+            r#"{{"drives":[{{"kind":"disk","index":0}},{{"kind":"attach-cdrom","path":"{iso}"}}]}}"#
+        ))
+        .unwrap();
         let now = read(vm.0.path()).unwrap();
         assert_eq!((now.disks.len(), now.cdroms.len()), (1, 1), "{}", vm.toml());
         assert_eq!(now.cpus, 4);
