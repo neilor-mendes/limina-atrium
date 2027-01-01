@@ -88,6 +88,8 @@
       <option value="both">Display and serial</option>
       <option value="only">Serial only</option>
     </select>
+    <label for="set-window">Window</label>
+    <div><input id="set-window" type="checkbox" aria-describedby="hint-window"> <span id="hint-window" class="quiet">Open a window on the Mac when the VM starts. Without one it runs in the background, reached by its console or SSH.</span></div>
     <label for="set-ssh" class="ssh">SSH port</label>
     <div class="ssh"><input id="set-ssh" type="number" min="0" max="65535" required aria-describedby="hint-ssh"> <span id="hint-ssh" class="quiet">0 picks a free one</span></div>
     <div class="save"><button id="save" class="primary">Save</button> <span id="saved" class="quiet" role="status"></span></div>

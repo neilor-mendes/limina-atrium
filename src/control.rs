@@ -126,8 +126,18 @@ impl Control {
     pub fn change(&self, id: &str, revision: &str, change: Change) -> Result<Settings, Refusal> {
         let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
         let path = self.find(id)?.path;
-        settings::change(&path, revision, change)?;
+        settings::change(&path, revision, change, self.firmware().as_deref())?;
         Ok(settings::read(&path)?)
+    }
+
+    /// The firmware limina gives a VM with a window: beside it in the app, or in its build folder.
+    fn firmware(&self) -> Option<PathBuf> {
+        let limina = self.limina.canonicalize().ok()?;
+        let dir = limina.parent()?;
+        ["../Resources/efi.fd", "../firmware/efi.fd"]
+            .map(|f| dir.join(f))
+            .into_iter()
+            .find(|f| f.is_file())
     }
 
     /// Start or resume the VM, and wait until it is up.
@@ -138,6 +148,7 @@ impl Control {
             return Err(Refusal::Conflict(format!("{} is already up", vm.name)));
         }
         asked.remove(id);
+        settings::refresh_firmware(&vm.path, self.firmware().as_deref())?;
         let logs = vm.path.join("logs");
         std::fs::create_dir_all(&logs).context("creating the VM's logs folder")?;
         // Where limina's own control center has it, so there is one place to look.

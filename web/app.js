@@ -278,6 +278,7 @@ function take(answer, fields) {
     $("set-memory").value = answer.memory;
     $("set-ssh").value = answer.ssh_port ?? "";
     $("set-serial").value = answer.serial_console;
+    $("set-window").checked = answer.window;
     $("saved").textContent = "";
   }
   for (const at of document.querySelectorAll(".ssh")) at.hidden = answer.ssh_port === null;
@@ -376,7 +377,7 @@ $("general").onsubmit = async (event) => {
   event.preventDefault();
   const what = { do: "set", name: $("set-name").value };
   if (shown.ssh_port !== null) what.ssh_port = Number($("set-ssh").value);
-  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value });
+  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value, window: $("set-window").checked });
   if (await change(what)) $("saved").textContent = "Saved";
 };
 

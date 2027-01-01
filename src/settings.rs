@@ -28,6 +28,10 @@ use crate::keys::hash;
 /// The `config_version` these rules are for.
 const VERSION: i64 = 1;
 
+/// limina finds its firmware by itself only for a VM with a window. One without gets a copy in its
+/// bundle, under this name, so that it is known to be Atrium's.
+const FIRMWARE: &str = "atrium-efi.fd";
+
 #[derive(Deserialize)]
 struct Definition {
     config_version: i64,
@@ -39,6 +43,32 @@ struct Definition {
     cdroms: Vec<Cdrom>,
     #[serde(default, rename = "network")]
     networks: Vec<Network>,
+    #[serde(default)]
+    display: Display,
+    #[serde(default)]
+    boot: Boot,
+}
+
+#[derive(Default, Deserialize)]
+struct Display {
+    window: Option<bool>,
+}
+
+impl Display {
+    fn window(&self) -> bool {
+        self.window.unwrap_or(true)
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct Boot {
+    firmware: Option<PathBuf>,
+}
+
+impl Boot {
+    fn is_ours(&self) -> bool {
+        self.firmware.as_deref() == Some(Path::new(FIRMWARE))
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,6 +156,8 @@ pub struct Settings {
     pub cpus: u8,
     pub memory: String,
     pub serial_console: SerialConsole,
+    /// Whether starting it opens a window on the Mac.
+    pub window: bool,
     /// 0 is any free port. `None` without a network that has one.
     pub ssh_port: Option<u16>,
     pub disks: Vec<DiskView>,
@@ -169,6 +201,7 @@ pub enum Change {
         cpus: Option<u8>,
         memory: Option<String>,
         serial_console: Option<SerialConsole>,
+        window: Option<bool>,
         ssh_port: Option<u16>,
     },
     GrowDisk {
@@ -203,6 +236,7 @@ impl Change {
                 cpus: None,
                 memory: None,
                 serial_console: None,
+                window: None,
                 ..
             }
         )
@@ -233,6 +267,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         folder: folder.to_string_lossy().into_owned(),
         cpus: def.hardware.cpus,
         serial_console: def.hardware.serial_console.now(),
+        window: def.display.window(),
         memory: def.hardware.memory,
         ssh_port: def
             .networks
@@ -249,8 +284,14 @@ pub fn read(bundle: &Path) -> Result<Settings> {
     })
 }
 
-/// Make `change` to the VM as `revision` named it. Two of these must not run at once.
-pub fn change(bundle: &Path, revision: &str, change: Change) -> Result<(), Refusal> {
+/// Make `change` to the VM as `revision` named it. Two of these must not run at once. `firmware`
+/// is limina's own, which a VM without a window needs a copy of.
+pub fn change(
+    bundle: &Path,
+    revision: &str,
+    change: Change,
+    firmware: Option<&Path>,
+) -> Result<(), Refusal> {
     // Held to the end, so the VM is not started on half of it.
     let Some(_stopped) = hold_stopped(bundle)? else {
         return Err(Refusal::Conflict(
@@ -280,6 +321,7 @@ pub fn change(bundle: &Path, revision: &str, change: Change) -> Result<(), Refus
             cpus,
             memory,
             serial_console,
+            window,
             ssh_port,
         } => {
             set(&mut doc, &def, name, cpus, memory, ssh_port)?;
@@ -295,6 +337,12 @@ pub fn change(bundle: &Path, revision: &str, change: Change) -> Result<(), Refus
                     "serial_console",
                     value(name),
                 );
+            }
+            if let Some(window) = window.filter(|w| *w != def.display.window()) {
+                set_window(&mut doc, &def, window)?;
+                if !window && def.boot.firmware.is_none() {
+                    copy_firmware(bundle, firmware)?;
+                }
             }
         }
         Change::GrowDisk { index, size } => {
@@ -339,6 +387,45 @@ pub fn change(bundle: &Path, revision: &str, change: Change) -> Result<(), Refus
         let _ = std::fs::remove_file(blank);
     }
     Ok(saved?)
+}
+
+/// Say whether the VM has a window, and with that whether it needs Atrium's copy of the firmware.
+/// A firmware someone chose stays.
+fn set_window(doc: &mut DocumentMut, def: &Definition, window: bool) -> Result<()> {
+    for key in ["display", "boot"] {
+        doc.entry(key).or_insert(Item::Table(Table::new()));
+    }
+    put(section(doc, "display")?, "window", value(window));
+    if !window && def.boot.firmware.is_none() {
+        put(section(doc, "boot")?, "firmware", value(FIRMWARE));
+    } else if window && def.boot.is_ours() {
+        section(doc, "boot")?.remove("firmware");
+    }
+    Ok(())
+}
+
+/// Before a start: bring Atrium's copy of the firmware up to the installed limina's. A suspended
+/// session goes on with what it was saved with.
+pub fn refresh_firmware(bundle: &Path, firmware: Option<&Path>) -> Result<()> {
+    let (_, def) = definition(bundle)?;
+    if def.boot.is_ours() && !crate::limina::has_session(bundle) {
+        copy_firmware(bundle, firmware)?;
+    }
+    Ok(())
+}
+
+fn copy_firmware(bundle: &Path, firmware: Option<&Path>) -> Result<()> {
+    let from =
+        firmware.context("limina's firmware was not found, which a VM without a window needs")?;
+    let mut from = File::open(from).with_context(|| format!("opening {}", from.display()))?;
+    let mut copy = tempfile::Builder::new()
+        .prefix(".efi.")
+        .tempfile_in(bundle)
+        .context("copying the firmware")?;
+    std::io::copy(&mut from, &mut copy).context("copying the firmware")?;
+    copy.persist(bundle.join(FIRMWARE))
+        .context("copying the firmware")?;
+    Ok(())
 }
 
 fn definition(bundle: &Path) -> Result<(String, Definition)> {
@@ -799,6 +886,11 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             Self(dir)
         }
 
+        /// What stands for limina's own.
+        fn firmware(&self) -> PathBuf {
+            self.0.path().join("cd.iso")
+        }
+
         fn toml(&self) -> String {
             std::fs::read_to_string(self.0.path().join("vm.toml")).unwrap()
         }
@@ -806,7 +898,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         fn change(&self, json: &str) -> Result<(), String> {
             let revision = read(self.0.path()).unwrap().revision;
             let asked = serde_json::from_str(json).unwrap();
-            change(self.0.path(), &revision, asked).map_err(|e| match e {
+            change(self.0.path(), &revision, asked, Some(&self.firmware())).map_err(|e| match e {
                 Refusal::Conflict(why) => format!("conflict: {why}"),
                 Refusal::Failed(e) => format!("{e:#}"),
                 Refusal::Unknown => "unknown".into(),
@@ -848,6 +940,40 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     }
 
     #[test]
+    fn a_vm_without_a_window_has_its_firmware_and_one_with_has_it_gone() {
+        let vm = Vm::new();
+        assert!(read(vm.0.path()).unwrap().window, "limina's default");
+        vm.change(r#"{"do":"set","window":true}"#).unwrap();
+        assert_eq!(vm.toml(), TOML, "nothing changed");
+
+        vm.change(r#"{"do":"set","window":false}"#).unwrap();
+        assert!(!read(vm.0.path()).unwrap().window);
+        assert!(vm.toml().contains("firmware = \"atrium-efi.fd\""));
+        let copy = vm.0.path().join(FIRMWARE);
+        assert_eq!(std::fs::metadata(&copy).unwrap().len(), 1 << 20);
+        // limina was updated since.
+        let newer = vm.0.path().join("newer.fd");
+        std::fs::write(&newer, "newer").unwrap();
+        refresh_firmware(vm.0.path(), Some(&newer)).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"newer");
+
+        vm.change(r#"{"do":"set","window":true}"#).unwrap();
+        assert!(!vm.toml().contains("firmware"), "{}", vm.toml());
+        refresh_firmware(vm.0.path(), None).unwrap();
+    }
+
+    #[test]
+    fn a_firmware_someone_chose_stays() {
+        let vm = Vm::with(&TOML.replace("[boot]", "[boot]\nfirmware = \"mine.fd\""));
+        for window in [false, true] {
+            vm.change(&format!(r#"{{"do":"set","window":{window}}}"#))
+                .unwrap();
+            assert!(vm.toml().contains("firmware = \"mine.fd\""));
+        }
+        assert!(!vm.0.path().join(FIRMWARE).exists());
+    }
+
+    #[test]
     fn values_limina_would_not_take_are_refused() {
         let vm = Vm::new();
         for bad in [
@@ -882,7 +1008,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         vm.change(r#"{"do":"detach-disk","index":1}"#).unwrap();
         let again = Change::DetachDisk { index: 1 };
         assert!(matches!(
-            change(vm.0.path(), &shown, again),
+            change(vm.0.path(), &shown, again, None),
             Err(Refusal::Conflict(_))
         ));
     }
@@ -897,6 +1023,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         for kept in [
             r#"{"do":"set","cpus":2}"#,
             r#"{"do":"set","serial_console":"both"}"#,
+            r#"{"do":"set","window":false}"#,
             r#"{"do":"grow-disk","index":0,"size":"1G"}"#,
             r#"{"do":"detach-cdrom","index":0}"#,
         ] {

@@ -117,6 +117,10 @@ thing.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.
 - Detaching leaves the image where it is. The first disk stays attached.
+- **Window** decides whether a start opens one on the Mac. Without it the VM runs in the background,
+  with no display at all: it is reached by its serial console or SSH. limina needs such a VM to have
+  its firmware named, so Atrium keeps a copy of limina's in the VM's folder (`atrium-efi.fd`) and
+  brings it up to date at each start.
 - Comments in `vm.toml`, and settings Atrium does not know, are kept.
 
 ## Serial console
