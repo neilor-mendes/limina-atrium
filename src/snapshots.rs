@@ -26,6 +26,8 @@ use crate::mac::free_space;
 use crate::settings::{self, Qcow2};
 
 const FOLDER: &str = "snapshots";
+/// Where in the VM's folder a backup is until it is copied out of it.
+pub const ASIDE: &str = ".backup";
 const ABOUT: &str = "snapshot.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,19 +45,24 @@ pub struct Snapshot {
     pub taken: String,
 }
 
-/// The newest first. What is not one, as a folder someone put there, is left out.
-pub fn list(bundle: &Path) -> Result<Vec<Snapshot>> {
-    let folder = match std::fs::read_dir(bundle.join(FOLDER)) {
-        Ok(folder) => folder,
+/// Where a VM's own are.
+pub fn folder(bundle: &Path) -> PathBuf {
+    bundle.join(FOLDER)
+}
+
+/// Those in a folder, the newest first. What is not one, as a folder someone put there, is left out.
+pub fn list(folder: &Path) -> Result<Vec<Snapshot>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).context("reading the VM's snapshots"),
     };
     let mut all = Vec::new();
-    for entry in folder {
+    for entry in entries {
         let Ok(id) = entry?.file_name().into_string() else {
             continue;
         };
-        if let Ok(About { name, taken, .. }) = about(bundle, &id) {
+        if let Ok(About { name, taken, .. }) = about(folder, &id) {
             all.push(Snapshot { id, name, taken });
         }
     }
@@ -63,14 +70,14 @@ pub fn list(bundle: &Path) -> Result<Vec<Snapshot>> {
     Ok(all)
 }
 
-fn about(bundle: &Path, id: &str) -> Result<About> {
+fn about(folder: &Path, id: &str) -> Result<About> {
     ensure!(!id.starts_with('.'), "it is not finished");
-    let text = std::fs::read_to_string(bundle.join(FOLDER).join(id).join(ABOUT))?;
+    let text = std::fs::read_to_string(folder.join(id).join(ABOUT))?;
     Ok(toml::from_str(&text)?)
 }
 
-/// What in the VM's folder makes it what it is now.
-fn files(bundle: &Path) -> Result<Vec<PathBuf>> {
+/// What in the VM's folder makes it what it is now. All of it is also what it only reads there.
+fn files(bundle: &Path, all: bool) -> Result<Vec<PathBuf>> {
     let (text, _) = settings::definition(bundle)?;
     let mut doc: DocumentMut = text.parse().context("vm.toml does not parse")?;
     let mut files = vec![PathBuf::from("vm.toml")];
@@ -104,23 +111,70 @@ fn files(bundle: &Path) -> Result<Vec<PathBuf>> {
             }
         }
     }
+    if all {
+        let mut read = Vec::new();
+        if doc.contains_key("cdrom") {
+            for cdrom in settings::entries(&mut doc, "cdrom")?.iter() {
+                read.extend(
+                    cdrom
+                        .get("path")
+                        .and_then(|p| Some(p.as_str()?.to_string())),
+                );
+            }
+        }
+        for key in ["firmware", "logo"] {
+            let named = doc.get("boot").and_then(|b| b.get(key)?.as_str());
+            read.extend(named.map(String::from));
+        }
+        for path in read {
+            let Ok(at) = bundle.join(path).canonicalize() else {
+                continue;
+            };
+            if let Ok(place) = at.strip_prefix(bundle)
+                && at.is_file()
+                && !files.iter().any(|f| f == place)
+            {
+                files.push(place.to_path_buf());
+            }
+        }
+    }
     Ok(files)
+}
+
+/// Whether a backup of the VM can be made, and there is room for it in `to`.
+pub fn ensure_room(bundle: &Path, to: &Path) -> Result<()> {
+    let bundle = &bundle.canonicalize()?;
+    let needed = size(&files(bundle, true)?, bundle)?;
+    ensure!(
+        free_space(to).is_none_or(|free| needed < free),
+        "There is not enough room in {}: a backup takes {} GB.",
+        to.display(),
+        needed.div_ceil(1_000_000_000)
+    );
+    Ok(())
+}
+
+/// What files take on the disk, in bytes.
+fn size(files: &[PathBuf], from: &Path) -> Result<u64> {
+    let mut all = 0;
+    for file in files {
+        let at = std::fs::symlink_metadata(from.join(file))
+            .with_context(|| format!("looking at {}", file.display()))?;
+        all += at.blocks() * 512;
+    }
+    Ok(all)
 }
 
 /// Copy `files` from one folder to the same places in another, which has none of them yet.
 fn bring(files: &[PathBuf], from: &Path, to: &Path) -> Result<()> {
-    let mut needed = 0;
     for file in files {
         let plain = file.components().all(|c| matches!(c, Component::Normal(_)));
         ensure!(
             plain && !file.as_os_str().is_empty(),
             "{file:?} is not a place in the VM's folder"
         );
-        needed += std::fs::symlink_metadata(from.join(file))
-            .with_context(|| format!("looking at {}", file.display()))?
-            .blocks()
-            * 512;
     }
+    let needed = size(files, from)?;
     // A full Mac pauses the VMs that are running.
     ensure!(
         shares_blocks(to) || free_space(to).is_none_or(|free| needed < free),
@@ -153,31 +207,82 @@ fn shares_blocks(at: &Path) -> bool {
 
 /// Take a snapshot of the VM in `bundle`, which the caller keeps stopped.
 pub fn take(bundle: &Path, name: &str) -> Result<Snapshot> {
-    let bundle = &bundle.canonicalize()?;
-    let files = files(bundle)?;
-    let folder = bundle.join(FOLDER);
-    std::fs::create_dir_all(&folder)?;
-    // Named only when it is whole. One begun is gone again if it fails.
-    let making = tempfile::Builder::new()
-        .prefix(".making-")
-        .tempdir_in(&folder)?;
+    take_into(&folder(bundle), bundle, name, false)
+}
+
+/// A backup that is not yet where it belongs.
+pub struct Aside {
+    folder: PathBuf,
+    backup: Snapshot,
+}
+
+/// Take a backup of the VM in `bundle`, which the caller keeps stopped: within its own folder if that
+/// is instant, for [`Aside::carry`] to do the rest without the VM, and else where it belongs.
+pub fn set_aside(bundle: &Path, into: &Path) -> Result<Aside> {
+    clear_unfinished(into);
+    let aside = bundle.join(ASIDE);
+    // Left by an Atrium that was killed.
+    let _ = std::fs::remove_dir_all(&aside);
+    let folder = match shares_blocks(bundle) {
+        true => aside,
+        false => into.to_path_buf(),
+    };
+    let backup = take_into(&folder, bundle, "Backup", true)?;
+    Ok(Aside { folder, backup })
+}
+
+fn clear_unfinished(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(MAKING) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+impl Aside {
+    pub fn carry(self, into: &Path) -> Result<Snapshot> {
+        if self.folder != into {
+            let about = about(&self.folder, &self.backup.id)?;
+            let from = self.folder.join(&self.backup.id).join("files");
+            let carried = put(into, &from, &about, &self.backup.id);
+            let _ = std::fs::remove_dir_all(&self.folder);
+            carried?;
+        }
+        Ok(self.backup)
+    }
+}
+
+const MAKING: &str = ".making-";
+
+/// Make the folder of a snapshot, with a copy of its files. It is named only when it is whole, and
+/// one begun is gone again if it fails.
+fn put(folder: &Path, from: &Path, about: &About, id: &str) -> Result<()> {
+    let making = tempfile::Builder::new().prefix(MAKING).tempdir_in(folder)?;
     let held = making.path().join("files");
     std::fs::create_dir(&held)?;
-    bring(&files, bundle, &held)?;
+    bring(&about.files, from, &held)?;
+    std::fs::write(making.path().join(ABOUT), toml::to_string(about)?)?;
+    let to = folder.join(id);
+    ensure!(!to.exists(), "There is one of this very moment already.");
+    std::fs::rename(making.path(), &to)?;
+    // It is not there any more under the name that would be removed.
+    let _ = making.keep();
+    Ok(())
+}
+
+fn take_into(folder: &Path, bundle: &Path, name: &str, all: bool) -> Result<Snapshot> {
+    let bundle = &bundle.canonicalize()?;
+    let files = files(bundle, all)?;
+    std::fs::create_dir_all(folder)?;
     let taken = humantime::format_rfc3339_millis(SystemTime::now()).to_string();
     let about = About {
         name: name.to_string(),
         taken: taken.clone(),
         files,
     };
-    std::fs::write(making.path().join(ABOUT), toml::to_string(&about)?)?;
     // Sorts by when it was taken, and needs no escaping in an address.
     let id: String = taken.chars().filter(char::is_ascii_alphanumeric).collect();
-    let to = folder.join(&id);
-    ensure!(!to.exists(), "There is one of this very moment already.");
-    std::fs::rename(making.path(), &to)?;
-    // It is not there any more under the name that would be removed.
-    let _ = making.keep();
+    put(folder, bundle, &about, &id)?;
     Ok(Snapshot {
         id,
         name: about.name,
@@ -185,15 +290,15 @@ pub fn take(bundle: &Path, name: &str) -> Result<Snapshot> {
     })
 }
 
-/// Make the VM in `bundle`, which the caller keeps stopped, what it was. Answers the snapshot of
-/// what it was until now.
-pub fn go_back(bundle: &Path, id: &str) -> Result<Snapshot> {
+/// Make the VM in `bundle`, which the caller keeps stopped, what one in `folder` says. Answers the
+/// snapshot of what it was until now.
+pub fn go_back(bundle: &Path, folder: &Path, id: &str) -> Result<Snapshot> {
     let bundle = &bundle.canonicalize()?;
-    let about = about(bundle, id).context("reading the snapshot")?;
+    let about = about(folder, id).context("reading the snapshot")?;
     let back = tempfile::Builder::new()
         .prefix(".going-back-")
         .tempdir_in(bundle)?;
-    let held = bundle.join(FOLDER).join(id).join("files");
+    let held = folder.join(id).join("files");
     bring(&about.files, &held, back.path())?;
     settings::definition(back.path()).context("the snapshot's settings")?;
     let now = take(bundle, &format!("Before going back to {}", about.name))?;
@@ -222,9 +327,9 @@ pub fn go_back(bundle: &Path, id: &str) -> Result<Snapshot> {
     Ok(now)
 }
 
-pub fn remove(bundle: &Path, id: &str) -> Result<()> {
-    about(bundle, id).context("reading the snapshot")?;
-    std::fs::remove_dir_all(bundle.join(FOLDER).join(id)).context("deleting the snapshot")
+pub fn remove(folder: &Path, id: &str) -> Result<()> {
+    about(folder, id).context("reading the snapshot")?;
+    std::fs::remove_dir_all(folder.join(id)).context("deleting the snapshot")
 }
 
 #[cfg(test)]
@@ -259,7 +364,7 @@ mod tests {
     #[test]
     fn going_back_undoes_what_was_done_since_and_can_itself_be_undone() {
         let (_dir, bundle) = vm();
-        assert!(list(&bundle).unwrap().is_empty());
+        assert!(list(&folder(&bundle)).unwrap().is_empty());
         let then = take(&bundle, "then").unwrap();
         std::fs::write(bundle.join("disks/root.raw"), "now, and longer").unwrap();
         std::fs::write(bundle.join("disks/new.raw"), "new").unwrap();
@@ -267,15 +372,19 @@ mod tests {
         std::fs::remove_file(bundle.join("tpm.state")).unwrap();
         define(&bundle, 4, &["disks/root.raw", "disks/new.raw"]);
 
-        let now = go_back(&bundle, &then.id).unwrap();
+        let now = go_back(&bundle, &folder(&bundle), &then.id).unwrap();
         assert_eq!(read(&bundle, "disks/root.raw"), "then");
         assert_eq!(read(&bundle, "tpm.state"), "tpm then");
         assert!(read(&bundle, "vm.toml").contains("cpus = 2"));
         assert!(!bundle.join("efi.vars").exists());
-        let names: Vec<_> = list(&bundle).unwrap().into_iter().map(|s| s.name).collect();
+        let names: Vec<_> = list(&folder(&bundle))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
         assert_eq!(names, ["Before going back to then", "then"]);
 
-        go_back(&bundle, &now.id).unwrap();
+        go_back(&bundle, &folder(&bundle), &now.id).unwrap();
         assert_eq!(read(&bundle, "disks/root.raw"), "now, and longer");
         assert_eq!(read(&bundle, "disks/new.raw"), "new");
         assert_eq!(read(&bundle, "efi.vars"), "made since");
@@ -283,10 +392,10 @@ mod tests {
 
         // The snapshot is what it was, whatever the VM did after going back to it.
         std::fs::write(bundle.join("disks/root.raw"), "later").unwrap();
-        go_back(&bundle, &then.id).unwrap();
+        go_back(&bundle, &folder(&bundle), &then.id).unwrap();
         assert_eq!(read(&bundle, "disks/root.raw"), "then");
-        remove(&bundle, &then.id).unwrap();
-        assert!(go_back(&bundle, &then.id).is_err());
+        remove(&folder(&bundle), &then.id).unwrap();
+        assert!(go_back(&bundle, &folder(&bundle), &then.id).is_err());
         assert_eq!(read(&bundle, "disks/root.raw"), "then");
         let left: Vec<_> = std::fs::read_dir(&bundle)
             .unwrap()
@@ -303,14 +412,16 @@ mod tests {
         std::fs::write(bundle.join("disks/root.raw"), "now").unwrap();
         let held = bundle.join(FOLDER).join(&then.id);
         std::fs::remove_file(held.join("files/disks/root.raw")).unwrap();
-        assert!(go_back(&bundle, &then.id).is_err());
+        assert!(go_back(&bundle, &folder(&bundle), &then.id).is_err());
         assert_eq!(read(&bundle, "disks/root.raw"), "now");
 
         let about = read(&held, ABOUT).replace("disks/root.raw", "../../other");
         std::fs::write(held.join(ABOUT), about).unwrap();
-        let why = go_back(&bundle, &then.id).unwrap_err().to_string();
+        let why = go_back(&bundle, &folder(&bundle), &then.id)
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("not a place"), "{why}");
-        assert_eq!(list(&bundle).unwrap().len(), 1, "nothing to undo");
+        assert_eq!(list(&folder(&bundle)).unwrap().len(), 1, "nothing to undo");
     }
 
     #[test]
@@ -326,7 +437,7 @@ mod tests {
         std::fs::write(bundle.join("vm.toml"), text).unwrap();
         let then = take(&bundle, "x").unwrap();
         assert_eq!(
-            about(&bundle, &then.id).unwrap().files,
+            about(&folder(&bundle), &then.id).unwrap().files,
             ["vm.toml", "tpm.state", "disks/root.raw"].map(PathBuf::from)
         );
     }

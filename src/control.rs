@@ -26,7 +26,7 @@ use crate::clone;
 use crate::limina::{self, State, Vm};
 use crate::mac::Mac;
 use crate::settings::{self, Change, Drive, SerialConsole, Settings};
-use crate::snapshots::{self, Snapshot};
+use crate::snapshots::{self, Aside, Snapshot};
 use crate::usage::{self, Series, Span};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
@@ -35,6 +35,8 @@ const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How long limina may take to copy a new VM's disk.
 const COPY_WAIT: Duration = Duration::from_secs(900);
+/// How long a guest may take to shut down for a backup.
+const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } else { 300_000 });
 /// How an image of the catalogue is had.
 type Fetch = fn(&Image, &dyn Fn(String)) -> Result<PathBuf>;
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
@@ -554,7 +556,7 @@ impl Control {
     }
 
     pub fn snapshots(&self, id: &str) -> Result<Vec<Snapshot>, Refusal> {
-        Ok(snapshots::list(&self.find(id)?.path)?)
+        Ok(snapshots::list(&snapshots::folder(&self.find(id)?.path))?)
     }
 
     pub fn take_snapshot(&self, id: &str, name: &str) -> Result<Snapshot, Refusal> {
@@ -573,20 +575,49 @@ impl Control {
 
     /// Answers the snapshot of what the VM was until now.
     pub fn go_back(&self, id: &str, snapshot: &str) -> Result<Snapshot, Refusal> {
-        self.known(id, snapshot)?;
-        self.at_rest(id, "going back", |vm| snapshots::go_back(vm, snapshot))
+        let folder = snapshots::folder(&self.known(id, snapshot)?.path);
+        self.go_back_from(id, &folder, snapshot)
+    }
+
+    /// The same for one in `folder`, which the caller knows to be there.
+    pub fn go_back_from(&self, id: &str, folder: &Path, one: &str) -> Result<Snapshot, Refusal> {
+        self.at_rest(id, "going back", |vm| snapshots::go_back(vm, folder, one))
+    }
+
+    /// Take a backup of a VM that is off.
+    pub fn set_aside(&self, id: &str, into: &Path) -> Result<Aside, Refusal> {
+        self.at_rest(id, "backing it up", |vm| snapshots::set_aside(vm, into))
+    }
+
+    /// Ask the guest to shut down, and wait until it has.
+    pub fn shut_down(&self, id: &str) -> Result<(), Refusal> {
+        let name = self.stop(id, false)?.name;
+        let until = Instant::now() + SHUTDOWN_WAIT;
+        while Instant::now() < until {
+            let vm = self.find(id)?;
+            if vm.pid.is_none() && settings::hold_stopped(&vm.path)?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(Refusal::Conflict(format!(
+            "{name} did not shut down when it was asked to, so it was left running and not backed up."
+        )))
     }
 
     pub fn remove_snapshot(&self, id: &str, snapshot: &str) -> Result<(), Refusal> {
         let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
         let vm = self.known(id, snapshot)?;
-        Ok(snapshots::remove(&vm.path, snapshot)?)
+        Ok(snapshots::remove(&snapshots::folder(&vm.path), snapshot)?)
     }
 
     /// The VM, if it has that snapshot: what is asked for is a name from a list, and not a path.
     fn known(&self, id: &str, snapshot: &str) -> Result<Vm, Refusal> {
         let vm = self.find(id)?;
-        if snapshots::list(&vm.path)?.iter().any(|s| s.id == snapshot) {
+        if snapshots::list(&snapshots::folder(&vm.path))?
+            .iter()
+            .any(|s| s.id == snapshot)
+        {
             return Ok(vm);
         }
         Err(Refusal::Conflict(format!(
@@ -966,7 +997,7 @@ if ($verb eq 'create') {
     }
     open(my $lock, '>', "$vm/run/lock"); flock($lock, LOCK_EX);
     open(my $p, '>', "$vm/run/supervisor.pid"); print $p "$$\n"; close $p;
-    $SIG{TERM} = 'IGNORE';
+    $SIG{TERM} = -e "$vm/obliging" ? sub { exit 0 } : 'IGNORE';
     sleep 30;
 } elsif ($verb eq 'suspend' && -e "$vm/restless") {
     print STDERR "Error: it was not suspended\n"; exit 1;

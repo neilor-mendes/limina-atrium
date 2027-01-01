@@ -636,6 +636,7 @@ mod tests {
             servers,
             tasks,
             crate::login::Chosen::at(dir.path().join("login.toml")),
+            crate::backups::Backups::at(dir.path().join("backups.toml")),
             name.into(),
         );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

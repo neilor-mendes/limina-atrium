@@ -174,27 +174,32 @@ async function look(site, vm) {
   draw();
 }
 
-// The snapshots of the VM whose tab is shown.
-let shots = { key: "", list: null, error: "", at: -Infinity };
-async function lookShots(site, vm, now = false) {
-  const key = named(site, vm);
-  if (shots.key !== key) shots = { key, list: null, error: "", at: -Infinity };
-  if (!vm.id || (!now && performance.now() - shots.at < 5000)) return;
+// The snapshots or the backups of the VM whose tab is shown, as its server answers them.
+let shots = { key: "", what: "", list: null, error: "", at: -Infinity };
+async function lookShots(site, vm, what, now = false) {
+  const key = `${what} ${named(site, vm)}`;
+  if (shots.key !== key) shots = { key, what, list: null, error: "", at: -Infinity };
+  if (!vm.id || (!now && performance.now() - shots.at < (shots.list?.doing != null ? 900 : 5000))) return;
   shots.at = performance.now();
   try {
-    const list = await call("GET", site.path(vm.id, "snapshots"));
-    if (shots.key === key) shots.list = list;
+    const list = await call("GET", site.path(vm.id, what));
+    if (shots.key === key) {
+      shots.list = list;
+      // One being made is followed more closely than the rest of the page.
+      if (list.doing != null) setTimeout(draw, 1000);
+    }
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
-    if (shots.key === key && !shots.list) shots.error = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for snapshots. Update it there.` : why(e);
+    if (shots.key === key && !shots.list) shots.error = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for ${what}. Update it there.` : why(e);
   }
   draw();
 }
 
-// Ask something about the VM's snapshots, and say there what came of it.
+// Ask something about the VM's snapshots or backups, and say there what came of it. Answers whether
+// it was done.
 async function aboutShots(site, vm, verb, words, body) {
-  const key = named(site, vm);
-  if (site.busy.has(vm.id)) return;
+  const { key, what } = shots;
+  if (site.busy.has(vm.id)) return false;
   site.busy.set(vm.id, words);
   shots.error = "";
   draw();
@@ -208,12 +213,15 @@ async function aboutShots(site, vm, verb, words, body) {
   } finally {
     site.busy.delete(vm.id);
   }
-  if (shots.key === key) shots.error = error;
+  if (shots.key === key) {
+    shots.error = error;
+    lookShots(site, vm, what, true);
+  }
   // Its settings may be others now.
   detail.at = -Infinity;
-  lookShots(site, vm, true);
   lookTasks();
   site.refresh();
+  return !error;
 }
 const shotOf = (at) => shots.list.find((shot) => shot.id === at.dataset.shot);
 async function goBack(at) {
@@ -226,6 +234,49 @@ async function dropShot(at) {
   const text = "The VM stays as it is, and can no longer be taken back to this. This cannot be undone.";
   if (await ask(`Delete the snapshot ${shot.name}?`, text, "Delete", { danger: true })) aboutShots(site, vm, `snapshots/${shot.id}/delete`, "Deleting a snapshot");
 }
+
+// Backups: the dialog's site and VM, and what the VM's schedule says in words.
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const SHUTDOWN = (name) => `If ${name} is running then, it is shut down, copied and started again. Whoever uses it is cut off, and what programs in it have not saved can be lost. It is usually back within a minute or two.`;
+let planning = null;
+function openPlanning(at) {
+  planning = namedBy(at);
+  const [site, vm] = planning;
+  const now = shots.list.schedule;
+  $("planning-title").textContent = `Backups of ${vm.name}`;
+  $("planning-error").textContent = "";
+  $("planning-every").value = String(now?.weekday ?? "");
+  $("planning-at").value = now ? clockOf(now) : "02:00";
+  $("planning-keep").value = now?.keep ?? 7;
+  $("planning-folder").value = now?.folder ?? "";
+  $("planning-folder-label").textContent = `Folder on ${site.name}`;
+  $("planning-shutdown").textContent = SHUTDOWN(vm.name);
+  $("planning-go").disabled = false;
+  $("planning").showModal();
+}
+async function backUpNow(at) {
+  const [site, vm] = namedBy(at);
+  const up = isUp(vm);
+  const text = `${vm.name} is running. It is shut down now, copied and started again. Whoever uses it is cut off, and what programs in it have not saved can be lost. It is usually back within a minute or two.`;
+  if (up && !(await ask(`Shut down ${vm.name} to back it up?`, text, "Shut Down and Back Up"))) return;
+  aboutShots(site, vm, "backups/now", "Backing up", { shut_down: up });
+}
+async function endBackups(at) {
+  const [site, vm] = namedBy(at);
+  const text = `${vm.name} is no longer backed up. The backups there are stay in their folder, and are listed here again once you schedule others in the same one.`;
+  if (await ask("Turn off backups?", text, "Turn Off", { danger: true })) aboutShots(site, vm, "backups/end", "Turning off backups");
+}
+const backupOf = (at) => shots.list.backups.find((one) => one.id === at.dataset.shot);
+async function goToBackup(at) {
+  const [[site, vm], one] = [namedBy(at), backupOf(at)];
+  const text = "Its disks and settings become what they were then. How they are now is kept as a snapshot, so this can be undone.";
+  if (await ask(`Go back to the backup of ${dateOf(one.taken)}?`, text, "Go Back")) aboutShots(site, vm, `backups/${one.id}/restore`, "Going back");
+}
+async function dropBackup(at) {
+  const [[site, vm], one] = [namedBy(at), backupOf(at)];
+  if (await ask(`Delete the backup of ${dateOf(one.taken)}?`, "The VM stays as it is. This cannot be undone.", "Delete", { danger: true })) aboutShots(site, vm, `backups/${one.id}/delete`, "Deleting a backup");
+}
+
 let taking = null;
 function openTaking(at) {
   taking = namedBy(at);
@@ -360,7 +411,7 @@ function page() {
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
   if (!vm) return ["Atrium", gone("No such VM", `${site.name} has no such VM now. It may have been deleted there.`)];
   if (route.tab === "summary") look(site, vm);
-  if (route.tab === "snapshots") lookShots(site, vm);
+  if (route.tab === "snapshots" || route.tab === "backups") lookShots(site, vm, route.tab);
   return [`${vm.name} – Atrium`, vmPage(site, vm, route, detail.key === named(site, vm) ? detail.settings : null, over())];
 }
 
@@ -479,7 +530,7 @@ function showMenu(site, vm, place) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots")), item("Backups", go("backups"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const [left, top] = place(menu);
   menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
@@ -521,6 +572,11 @@ const DO = {
   take: openTaking,
   "go-back": goBack,
   "drop-shot": dropShot,
+  plan: openPlanning,
+  "back-up": backUpNow,
+  "end-backups": endBackups,
+  "go-to-backup": goToBackup,
+  "drop-backup": dropBackup,
   "new-key": () => openKeying(null),
   "change-key": (at) => openKeying(keys.list.find((key) => key.name === at.dataset.name)),
   "revoke-key": (at) => revoke(keys.list.find((key) => key.name === at.dataset.name)),
@@ -763,6 +819,24 @@ $("adding-form").onsubmit = async (event) => {
   }
 };
 
+$("planning-cancel").onclick = () => $("planning").close();
+$("planning-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const [site, vm] = planning;
+  const day = $("planning-every").value;
+  const [hour, minute] = $("planning-at").value.split(":").map(Number);
+  const plan = { ...(day !== "" && { weekday: Number(day) }), hour, minute, keep: Number($("planning-keep").value), folder: $("planning-folder").value.trim(), shut_down: true };
+  const text = `${SHUTDOWN(vm.name)}\n\nThis is done by itself, ${everyOf(plan)}, until you turn it off. Nobody is asked then.`;
+  if (!(await ask(`Let Atrium shut down ${vm.name} for backups?`, text, "Agree and Schedule"))) return;
+  $("planning-error").textContent = "";
+  $("planning-go").disabled = true;
+  const done = await aboutShots(site, vm, "backups/schedule", "Scheduling backups", plan);
+  $("planning-go").disabled = false;
+  if (done) return $("planning").close();
+  // The dialog is over what would say it.
+  $("planning-error").textContent = shots.error;
+  shots.error = "";
+};
 $("taking-cancel").onclick = () => $("taking").close();
 $("taking-form").onsubmit = (event) => {
   event.preventDefault();
