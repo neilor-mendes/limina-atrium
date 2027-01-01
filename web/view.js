@@ -111,21 +111,24 @@ const named = (site, vm) => `${site.id}/${vm.id || `~${vm.name}`}`;
 const pageOf = (site, vm, tab = "summary") => `#vm/${encodeURIComponent(site.id)}/${encodeURIComponent(vm.id || `~${vm.name}`)}/${tab}`;
 const serverPage = (site, tab = "summary") => `#server/${encodeURIComponent(site.id)}/${tab}`;
 
+// Has the menu of the VM on the right button.
+const menuOf = (site, vm) => (vm.id ? { "data-menu": "", "data-vm": named(site, vm) } : {});
+
 function tree(sites, route, find, shut) {
   const has = (text) => text.toLowerCase().includes(find);
-  const node = (key, indent, here, to, inside, before) => h("div", { class: `node ${indent}`, "data-key": key }, before, h("a", { href: to, "aria-current": here && "page" }, inside));
+  const node = (key, indent, here, to, inside, { before, ...more } = {}) => h("div", { class: `node ${indent}`, "data-key": key, ...more }, before, h("a", { href: to, "aria-current": here && "page" }, inside));
   const out = [node("all", "pl-2", route.kind === "all", "#all/overview", [icon("all"), "All servers"])];
   for (const site of sites) {
     const vms = site.vms.filter((vm) => has(vm.name) || has(site.name));
     if (find && !vms.length && !has(site.name)) continue;
     const closed = shut.has(site.id) && !find;
     const turn = h("button", { type: "button", class: "grid h-full w-8 cursor-pointer place-items-center text-muted", "data-do": "fold", "data-site": site.id, "aria-expanded": String(!closed), "aria-label": `VMs of ${site.name}` }, icon(closed ? "right" : "down"));
-    out.push(node(`s ${site.id}`, "", route.kind === "server" && route.site === site.id, serverPage(site), [icon("server", site.offline ? "text-danger" : ""), h("span", { class: "truncate" }, site.name), site.offline && h("span", { class: "ml-auto text-danger" }, "Offline")], turn));
+    out.push(node(`s ${site.id}`, "", route.kind === "server" && route.site === site.id, serverPage(site), [icon("server", site.offline ? "text-danger" : ""), h("span", { class: "truncate" }, site.name), site.offline && h("span", { class: "ml-auto text-danger" }, "Offline")], { before: turn }));
     if (closed) continue;
     for (const vm of vms) {
       const [state, word] = doing(site, vm);
       const mark = h("span", { class: `state ml-auto ${site.offline ? "opacity-50" : ""}`, "data-state": state, title: word }, h("span", { class: "alert" }, icon("alert")), h("span", { class: "sr-only" }, word));
-      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [icon("display", "text-muted"), h("span", { class: "truncate" }, vm.name), mark]));
+      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [icon("display", "text-muted"), h("span", { class: "truncate" }, vm.name), mark], menuOf(site, vm)));
     }
   }
   if (find && out.length === 1) out.push(h("p", { class: "hint px-2 py-3" }, "Nothing has that name."));
@@ -150,7 +153,7 @@ function vmTable(list, { picked, withServer } = {}) {
       vm.usage && bytes ? small(vm.usage.held_mib * 2 ** 20, bytes, `${gb(vm.usage.held_mib * 2 ** 20)} of ${sizeOf(vm.memory)}`) : vm.memory ? h("span", { class: "text-muted" }, sizeOf(vm.memory)) : "",
       reached(vm),
       vm.id ? h("div", { class: "text-right" }, button("", "more", "btn-plain btn-icon", { "data-do": "menu", "data-vm": key, "aria-label": `Actions for ${vm.name}`, "aria-haspopup": "true", title: "Actions" })) : "",
-    ], { "aria-selected": picked && String(picked.has(key)) });
+    ], { "aria-selected": picked && String(picked.has(key)), ...menuOf(site, vm) });
   }));
 }
 

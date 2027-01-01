@@ -340,11 +340,18 @@ async function force(site, vm) {
   if (await ask(`Force ${vm.name} to stop?`, text, "Force Stop", { danger: true })) site.act(vm.id, "stop", "Stopping", { force: true });
 }
 
+// What can be done to a VM, under the button for that.
 function openMenu(at) {
-  const [site, vm] = namedBy(at);
-  if (!vm) return;
-  const item = (label, does, classes = "") => {
-    const one = h("button", { type: "button", class: `menu-item ${classes}` }, label);
+  const by = at.getBoundingClientRect();
+  showMenu(...namedBy(at), (menu) => [by.right - menu.offsetWidth, by.bottom + 4 + menu.offsetHeight < innerHeight ? by.bottom + 4 : by.top - 4 - menu.offsetHeight]);
+}
+
+// Place it with its corner where `place` says, and on the page.
+function showMenu(site, vm, place) {
+  if (!vm?.id) return;
+  // `not` is why it cannot be done now.
+  const item = (label, does, classes = "", not = "") => {
+    const one = h("button", { type: "button", class: `menu-item ${classes}`, disabled: Boolean(not) }, label, not && h("span", { class: "ml-auto pl-6 text-help" }, not));
     one.onclick = () => {
       $("menu").hidePopover();
       does();
@@ -356,13 +363,24 @@ function openMenu(at) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(idle && canClone(vm) ? [line(), item("Clone…", () => openCloning(site, vm))] : []), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(vm.problem ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
-  const by = at.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, by.right - menu.offsetWidth)}px`;
-  menu.style.top = `${by.bottom + 4 + menu.offsetHeight < innerHeight ? by.bottom + 4 : Math.max(8, by.top - 4 - menu.offsetHeight)}px`;
-  menu.querySelector("button")?.focus();
+  const [left, top] = place(menu);
+  menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
+  menu.style.top = `${Math.max(8, Math.min(top, innerHeight - 8 - menu.offsetHeight))}px`;
+  menu.querySelector("button:enabled")?.focus();
 }
+// The same with the right button, or the menu key, on a VM in the tree or a table.
+$("center").addEventListener("contextmenu", (event) => {
+  const at = event.target.closest("[data-menu]");
+  if (!at) return;
+  event.preventDefault();
+  const [site, vm] = namedBy(at);
+  const open = () => showMenu(site, vm, () => [event.clientX, event.clientY]);
+  // Where the button is still down, as on a Mac, letting go of it would close the menu.
+  if (event.buttons) addEventListener("pointerup", () => setTimeout(open), { once: true });
+  else open();
+});
 // A menu stays where it was opened, and its button does not.
 addEventListener("scroll", (event) => event.target !== $("menu") && $("menu").hidePopover(), { passive: true, capture: true });
 
