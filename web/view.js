@@ -105,7 +105,7 @@ const canStart = (vm) => vm.id && !vm.problem && !isUp(vm);
 const canStop = (vm) => vm.id && (vm.state === "running" || vm.state === "paused-disk-full");
 const canForce = (vm) => vm.id && isUp(vm) && vm.state !== "parked";
 const others = (vm) => (vm.more_addresses || []).filter(Boolean);
-const reached = (vm) => [vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address, ...others(vm)].filter(Boolean).join(", ");
+const reached = (vm) => [vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address, ...others(vm)].filter(Boolean);
 
 // Everything about one VM that a row, the tree or a button needs to name it.
 const named = (site, vm) => `${site.id}/${vm.id || `~${vm.name}`}`;
@@ -129,7 +129,7 @@ function tree(sites, route, find, shut) {
     for (const vm of vms) {
       const [state, word] = doing(site, vm);
       const mark = h("span", { class: `state ml-auto ${site.offline ? "opacity-50" : ""}`, "data-state": state, title: word }, h("span", { class: "alert" }, icon("alert")), h("span", { class: "sr-only" }, word));
-      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [icon("display", "text-muted"), h("span", { class: "truncate" }, vm.name), mark], menuOf(site, vm)));
+      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [icon("display", "text-muted"), h("span", { class: "truncate", title: [vm.name, vm.system].filter(Boolean).join(" · ") }, vm.name), mark], menuOf(site, vm)));
     }
   }
   if (find && out.length === 1) out.push(h("p", { class: "hint px-2 py-3" }, "Nothing has that name."));
@@ -140,7 +140,7 @@ function tree(sites, route, find, shut) {
 function vmTable(list, { picked, withServer } = {}) {
   const pickable = list.filter(([, vm]) => vm.id);
   const all = picked && h("input", { type: "checkbox", class: "check block", "data-do": "pick-all", "aria-label": "Pick all the VMs", checked: pickable.length > 0 && pickable.every(([site, vm]) => picked.has(named(site, vm))) });
-  return table([...(picked ? [all] : []), "Name", "State", ...(withServer ? ["Server"] : []), "CPU of the Mac", "Memory", "Network", h("span", { class: "sr-only" }, "Actions")], list.map(([site, vm]) => {
+  return table([...(picked ? [all] : []), "Name", "State", ...(withServer ? ["Server"] : []), "System", "CPU of the Mac", "Memory", "Network", h("span", { class: "sr-only" }, "Actions")], list.map(([site, vm]) => {
     const key = named(site, vm);
     const [state, word, more] = doing(site, vm);
     const wrong = site.failed.get(vm.id) || vm.problem;
@@ -150,10 +150,11 @@ function vmTable(list, { picked, withServer } = {}) {
       [link(pageOf(site, vm), vm.name), wrong && h("p", { class: "problem max-w-md" }, wrong)],
       [stateOf(state, word), more && h("p", { class: "hint" }, more)],
       ...(withServer ? [link(serverPage(site), site.name)] : []),
+      vm.system || "—",
       vm.usage ? small(vm.usage.cpu_permille, 1000, `${Math.round(vm.usage.cpu_permille / 10)}%`) : vm.cpus ? h("span", { class: "text-muted" }, many(vm.cpus, "CPU")) : "",
       vm.usage && bytes ? small(vm.usage.held_mib * 2 ** 20, bytes, `${gb(vm.usage.held_mib * 2 ** 20)} of ${sizeOf(vm.memory)}`) : vm.memory ? h("span", { class: "text-muted" }, sizeOf(vm.memory)) : "",
-      reached(vm),
-      vm.id ? h("div", { class: "text-right" }, button("", "more", "btn-plain btn-icon", { "data-do": "menu", "data-vm": key, "aria-label": `Actions for ${vm.name}`, "aria-haspopup": "true", title: "Actions" })) : "",
+      reached(vm).map((at) => h("div", null, at)),
+      vm.id ? h("div", { class: "pinned text-right" }, button("", "more", "btn-plain btn-icon", { "data-do": "menu", "data-vm": key, "aria-label": `Actions for ${vm.name}`, "aria-haspopup": "true", title: "Actions" })) : "",
     ], { "aria-selected": picked && String(picked.has(key)), ...menuOf(site, vm) });
   }));
 }
@@ -349,5 +350,5 @@ function vmPage(site, vm, route, settings, over) {
       h("section", { class: "panel overflow-hidden" },
         h("a", { class: "relative block h-52 bg-glass", href: pageOf(site, vm, "console"), "aria-label": `Open the console of ${vm.name}` }, isUp(vm) && !site.offline ? h("iframe", { class: "pointer-events-none h-full w-full", tabindex: "-1", "aria-hidden": "true", title: "", src: `/console?${query}&preview`, "data-key": "preview" }) : h("span", { class: "grid h-full place-items-center text-help text-chrome-muted", "data-key": "off" }, "Not running")),
         h("div", { class: "flex gap-2 border-t border-line p-2" }, open("console", "Console", "term"), open("screen", "Screen", "display"))),
-      panel("General", facts([["Server", link(serverPage(site), site.name)], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", nets], ["Address", [vm.address, ...others(vm)].filter(Boolean).join(", ")], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
+      panel("General", facts([["Server", link(serverPage(site), site.name)], ["System", vm.system], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", nets], ["Address", [vm.address, ...others(vm)].filter(Boolean).join(", ")], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
 }

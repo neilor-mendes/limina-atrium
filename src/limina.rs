@@ -120,6 +120,9 @@ pub struct Vm {
     pub id: Option<String>,
     pub name: String,
     pub state: State,
+    /// Which Linux it runs, as "Debian 13". limina learns it from the guest and keeps it with the
+    /// VM; `None` until it has, or from a limina that does not.
+    pub system: Option<String>,
     /// It is up and has a display to show.
     pub screen: bool,
     pub cpus: Option<u32>,
@@ -168,6 +171,7 @@ pub fn read(path: &Path) -> Vm {
         id: None,
         name: folder.into_owned(),
         state,
+        system: system(path),
         screen: told.display,
         cpus: None,
         memory: None,
@@ -191,6 +195,17 @@ pub fn read(path: &Path) -> Vm {
         Err(e) => vm.problem = Some(format!("{e:#}")),
     }
     vm
+}
+
+/// What limina learned the VM in `bundle` runs.
+pub fn system(bundle: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Learned {
+        system: Option<String>,
+    }
+    let text = std::fs::read_to_string(bundle.join("state.toml")).ok()?;
+    let system = toml::from_str::<Learned>(&text).ok()?.system?;
+    (!system.trim().is_empty()).then_some(system)
 }
 
 fn state(up: Option<&Told>, session: bool) -> State {
@@ -346,6 +361,20 @@ pub(crate) mod tests {
         );
         std::fs::write(path.join("vm.toml"), toml).unwrap();
         path
+    }
+
+    #[test]
+    fn a_vm_runs_what_limina_learned_it_does() {
+        let lib = tempfile::tempdir().unwrap();
+        let path = bundle(lib.path(), "a", "u-a");
+        assert_eq!(read(&path).system, None);
+        let state = path.join("state.toml");
+        std::fs::write(&state, "guest_pointer = true\n").unwrap();
+        assert_eq!(read(&path).system, None);
+        std::fs::write(&state, "system = \"Debian 13\"\n[window]\nframe = [1.0]\n").unwrap();
+        assert_eq!(read(&path).system.as_deref(), Some("Debian 13"));
+        std::fs::write(&state, "system = ").unwrap();
+        assert_eq!(read(&path).system, None);
     }
 
     #[test]

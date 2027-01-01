@@ -149,7 +149,12 @@
   .table { @apply w-full border-collapse text-help tabular-nums; }
   .table th { @apply h-8 border-b border-line bg-head px-3 text-left font-medium whitespace-nowrap text-muted; }
   .table td { @apply h-10 border-b border-line px-3 py-1 whitespace-nowrap; }
-  .table tbody tr { @apply hover:bg-hover; }
+  .table tbody tr { @apply bg-surface hover:bg-hover; }
+  /* The button of a row stays in sight when the table is wider than its panel. */
+  .table td:has(> .pinned) { @apply sticky right-0 bg-surface; }
+  /* The row's colour again, over what scrolls under the button: it can be seen through. */
+  .table tr:hover td:has(> .pinned) { background-image: linear-gradient(var(--color-hover), var(--color-hover)); }
+  .table tr[aria-selected="true"] td:has(> .pinned) { background-image: linear-gradient(var(--color-here), var(--color-here)); }
   .table tbody tr:last-child td { @apply border-b-0; }
   .table tr[aria-selected="true"] { @apply bg-here; }
 

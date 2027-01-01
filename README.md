@@ -171,6 +171,10 @@ has its VMs, which can be picked to start or stop several, and its installer ima
 summary, **Console**, **Screen**, **Hardware** and **Options**. The address in the browser names the tab, so it
 can be kept or sent. **+** over the servers adds one.
 
+**System** is the distribution and release a VM runs, as "Debian 13". limina learns it from the guest
+when it starts and keeps it with the VM, so a stopped one still says it; one that has not started since
+limina could learn it shows a dash until it does.
+
 A VM's summary charts its CPU and memory over the last hour or day, and a server's those of its VMs
 together, from what limina records while they run. **Suspend** writes a VM's session to the disk, and
 its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
