@@ -29,7 +29,7 @@ use crate::mac::free_space;
 use crate::settings::{self, Qcow2};
 
 /// Kept beside the definition, and copied when there.
-const STATE: [&str; 2] = ["efi.vars", "tpm.state"];
+pub const STATE: [&str; 2] = ["efi.vars", "tpm.state"];
 /// Like `cp -S` without the zeros: libc has no name for it.
 const COPYFILE_DATA_SPARSE: libc::copyfile_flags_t = 1 << 27;
 
@@ -268,7 +268,7 @@ impl Plan {
 }
 
 /// Copy a file, sharing its blocks where the volume can, and without filling its holes.
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub fn copy(from: &Path, to: &Path) -> Result<()> {
     let (from, to) = (
         CString::new(from.as_os_str().as_bytes())?,
         CString::new(to.as_os_str().as_bytes())?,

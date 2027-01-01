@@ -38,7 +38,7 @@ Each key has a role:
 | | |
 |---|---|
 | viewer | sees every VM, its settings, its console and its screen, and changes nothing |
-| operator | also starts, stops and suspends VMs, and types and clicks in them |
+| operator | also starts, stops and suspends VMs, takes snapshots of them, and types and clicks in them |
 | administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
 
 One made in a terminal is an administrator's unless told otherwise, as are those from before there
@@ -109,6 +109,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
+| `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
+| `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
+| `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
 | `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
 | `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
@@ -159,7 +162,7 @@ to send back to agree to exactly that: if the VM asks for anything else by then,
 changed, it is refused again with the new list. The page shows the list and asks. So an
 administrator's key can give a VM any file its Mac's user can read: keep those few.
 
-## Making and deleting VMs
+## Making VMs
 
 **New VM…** makes one with a blank disk, and an ISO to install from. Without a window the
 installation runs on the serial console, which Debian's installer can do; one with only a graphical
@@ -184,6 +187,20 @@ lets a clone start as it does any VM made on the Mac, so one nobody has agreed t
 cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
 read-only disks, it uses where it is, and limina asks on the Mac before its first start with that. A
 clone on another server is not possible yet; the `to` of the request is for it.
+
+## Snapshots
+
+**Snapshots**, on a VM's page, keeps what a stopped VM is: the disks in its folder, its settings, its
+TPM and its firmware's variables. **Go Back** makes it that again, and first takes a snapshot of how
+it was, so that it can be undone. On an APFS volume one is instant and takes room only as the VM
+changes; elsewhere it is a full copy.
+
+They are in `snapshots/` in the VM's folder. They go to the Trash with it, are not in its clones, and
+are on the same disk: they are no backup. A suspended VM has to be resumed and shut down first. One
+that writes to a disk outside its folder cannot have any, and a CD-ROM is attached again as it was
+but is not copied.
+
+## Deleting VMs
 
 **Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
 the Trash on the Mac. Disk images elsewhere are not touched.

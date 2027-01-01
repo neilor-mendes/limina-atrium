@@ -27,7 +27,7 @@ pub const ROLE: &str = "atrium-role";
 pub enum Role {
     /// Sees everything and changes nothing.
     Viewer,
-    /// Also starts, stops and suspends VMs, and uses their consoles and screens.
+    /// Also starts, stops and suspends VMs, takes snapshots of them, and uses their consoles and screens.
     Operator,
     /// Also makes, changes and deletes VMs, and manages servers and keys.
     Administrator,
@@ -80,9 +80,13 @@ pub fn needed(method: &Method, path: &str) -> Role {
             | ["vms", "new"]
             | ["vms", "usage", _]
             | ["vms", _, "usage", _]
-            | ["vms", _, "clone" | "console" | "screen" | "settings"],
+            | [
+                "vms",
+                _,
+                "clone" | "console" | "screen" | "settings" | "snapshots",
+            ],
         ) => Role::Viewer,
-        ("POST", ["vms", _, "start" | "stop" | "suspend"]) => Role::Operator,
+        ("POST", ["vms", _, "start" | "stop" | "suspend" | "snapshots"]) => Role::Operator,
         _ => Role::Administrator,
     }
 }
@@ -172,6 +176,12 @@ mod tests {
             ("POST", "/api/vms/u/stop", Role::Operator),
             ("POST", "/api/servers/s/vms/u/start", Role::Operator),
             ("POST", "/api/vms/u/agree", Role::Administrator),
+            ("POST", "/api/vms/u/snapshots", Role::Operator),
+            (
+                "POST",
+                "/api/vms/u/snapshots/s/restore",
+                Role::Administrator,
+            ),
             ("POST", "/api/servers/s/vms/u/agree", Role::Administrator),
             ("POST", "/api/vms/new", Role::Administrator),
             ("POST", "/api/vms/u/settings", Role::Administrator),

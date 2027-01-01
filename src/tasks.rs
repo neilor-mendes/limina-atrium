@@ -247,6 +247,17 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["keys", "role"] if method == Method::POST => ("Change key role", None),
         ["keys", "revoke"] if method == Method::POST => ("Revoke key", None),
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
+        ["vms", id, "snapshots"] if method == Method::POST => {
+            ("Take snapshot", Some(id.to_string()))
+        }
+        ["vms", id, "snapshots", _, verb] if method == Method::POST => {
+            let what = match verb {
+                "restore" => "Go back to snapshot",
+                "delete" => "Delete snapshot",
+                _ => return None,
+            };
+            (what, Some(id.to_string()))
+        }
         ["vms", id, verb] if method == Method::POST => {
             let what = match verb {
                 "start" => "Start",
@@ -516,6 +527,12 @@ mod tests {
             ("servers/s/vms/new", r#"{"name":"x"}"#, "Create VM|s||x"),
             ("keys/role", r#"{"name":"x"}"#, "Change key role|||x"),
             ("vms/u/agree", "{}", "Agree and start||u|"),
+            ("vms/u/snapshots", r#"{"name":"x"}"#, "Take snapshot||u|"),
+            (
+                "servers/s/vms/u/snapshots/i/restore",
+                "",
+                "Go back to snapshot|s|u|",
+            ),
             (
                 "servers",
                 r#"{"address":"a:1","key":"k"}"#,

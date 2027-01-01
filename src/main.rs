@@ -14,6 +14,7 @@ mod screen;
 mod server;
 mod servers;
 mod settings;
+mod snapshots;
 mod tasks;
 mod tries;
 mod usage;

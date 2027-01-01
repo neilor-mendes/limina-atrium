@@ -82,6 +82,19 @@
     </div>
   </form>
 </dialog>
+<dialog id="taking" class="dialog max-w-md" aria-labelledby="taking-title">
+  <h2 id="taking-title" class="text-heading wrap-anywhere"></h2>
+  <form id="taking-form" class="form mt-4 grid gap-4">
+    <div class="grid gap-1">
+      <label class="label" for="taking-name">Name</label>
+      <input class="field" id="taking-name" maxlength="100" required autocomplete="off">
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="taking-cancel" class="btn">Cancel</button>
+      <button class="btn btn-primary">Take Snapshot</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="keying" class="dialog max-w-md" aria-labelledby="keying-title">
   <h2 id="keying-title" class="text-heading wrap-anywhere"></h2>
   <form id="keying-form" class="form mt-4 grid gap-4">

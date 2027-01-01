@@ -305,7 +305,7 @@ function serverPageOf(site, route, picked, over) {
     panel("Server", facts([["Name", site.name], ["Address", site.address || "This server"], ["CPUs", mac && String(mac.cpus)], ["Memory", mac?.memory && gb(mac.memory)], ["Interfaces", mac?.uplinks.map((u) => u.label).join(", ")]]))))];
 }
 
-const ABOUT_ROLES = [["Viewer", "Sees every VM, its settings, its console and its screen. Changes nothing."], ["Operator", "Also starts, stops and suspends VMs, and uses their consoles and screens."], ["Administrator", "Also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys."]];
+const ABOUT_ROLES = [["Viewer", "Sees every VM, its settings, its console and its screen. Changes nothing."], ["Operator", "Also starts, stops and suspends VMs, takes snapshots of them, and uses their consoles and screens."], ["Administrator", "Also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys."]];
 const roleName = (role) => ABOUT_ROLES[ROLES.indexOf(role)][0];
 
 // Who can sign in here. `keys` is null until they are known.
@@ -330,6 +330,20 @@ function drivesOf(settings) {
   }));
 }
 
+// What a VM was, to go back to. `shots` is { list, error }, with no list until it is known.
+function snapshotsOf(site, vm, { list, error }) {
+  const key = named(site, vm);
+  const off = vm.state === "stopped" && !site.busy.has(vm.id) && !site.offline;
+  const taken = (text) => new Date(text).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const why = vm.state === "stopped" ? "" : vm.state === "suspended" || vm.state === "parked" ? "Resume the VM and shut it down to take a snapshot or go back to one." : "Shut the VM down to take a snapshot or go back to one.";
+  return [error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "shots wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, error)),
+    h("section", { class: "panel", "data-key": "shots" },
+      canUse(vm) && h("div", { class: "flex flex-wrap items-center gap-3 border-b border-line p-2" }, button("Take Snapshot…", "plus", "", { "data-do": "take", "data-vm": key, disabled: !off || !list }), why && h("span", { class: "hint" }, why)),
+      !list ? !error && h("p", { class: "p-4 text-muted", role: "status" }, "Loading") : list.length ? table(["Name", "Taken", h("span", { class: "sr-only" }, "Actions")], list.map((shot) => row(shot.id, [shot.name, taken(shot.taken),
+        canMake(vm) && h("div", { class: "flex justify-end gap-2" }, button("Go Back…", "", "", { "data-do": "go-back", "data-vm": key, "data-shot": shot.id, disabled: !off, "aria-label": `Go back to ${shot.name}` }), button("Delete…", "", "btn-danger", { "data-do": "drop-shot", "data-vm": key, "data-shot": shot.id, disabled: site.busy.has(vm.id) || Boolean(site.offline), "aria-label": `Delete ${shot.name}` }))]))) : h("p", { class: "p-4 text-muted" }, "There are none. Take one before an upgrade or an experiment, to go back to if it goes wrong.")),
+    h("p", { class: "hint", "data-key": "about" }, "A snapshot has the disks in the VM's folder, its settings, TPM and firmware variables. It takes little room at first, and more as the VM changes. It is on the same Mac as the VM and goes to the Trash with it, so it is no backup.")];
+}
+
 function vmPage(site, vm, route, settings, over) {
   const key = named(site, vm);
   const [state, word, more] = doing(site, vm);
@@ -341,12 +355,13 @@ function vmPage(site, vm, route, settings, over) {
     !vm.problem && h("a", { class: "btn", href: pageOf(site, vm, "console") }, icon("term"), "Console"),
     button("Actions", "down", "", { "data-do": "menu", "data-vm": key, "aria-haspopup": "true" }),
   ];
-  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"]] : [])];
+  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"], ["snapshots", "Snapshots"]] : [])];
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "summary";
   const top = head({ glyph: logo(vm.system, "size-5"), title: vm.name, state: stateOf(state, word), actions, tabs, tab, to: (t) => pageOf(site, vm, t) });
   const wrong = site.failed.get(vm.id) || vm.problem;
   const notes = [site.offline && offlineNote(site), wrong && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, wrong)), more && h("div", { class: "banner", "data-key": "more" }, `${more}.`)];
   const query = new URLSearchParams({ vm: vm.id, ...(site.server && { server: site.id }) });
+  if (tab === "snapshots") return [top, scroll(`snapshots ${key}`, notes, snapshotsOf(site, vm, over.shots))];
   if (tab !== "summary") {
     const page = tab === "hardware" || tab === "options" ? "settings" : tab;
     const src = `/${page}?${query}${page === "settings" ? `#${tab}${route.section ? `/${route.section}` : ""}` : ""}`;

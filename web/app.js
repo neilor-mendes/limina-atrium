@@ -174,6 +174,67 @@ async function look(site, vm) {
   draw();
 }
 
+// The snapshots of the VM whose tab is shown.
+let shots = { key: "", list: null, error: "", at: -Infinity };
+async function lookShots(site, vm, now = false) {
+  const key = named(site, vm);
+  if (shots.key !== key) shots = { key, list: null, error: "", at: -Infinity };
+  if (!vm.id || (!now && performance.now() - shots.at < 5000)) return;
+  shots.at = performance.now();
+  try {
+    const list = await call("GET", site.path(vm.id, "snapshots"));
+    if (shots.key === key) shots.list = list;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    if (shots.key === key && !shots.list) shots.error = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for snapshots. Update it there.` : why(e);
+  }
+  draw();
+}
+
+// Ask something about the VM's snapshots, and say there what came of it.
+async function aboutShots(site, vm, verb, words, body) {
+  const key = named(site, vm);
+  if (site.busy.has(vm.id)) return;
+  site.busy.set(vm.id, words);
+  shots.error = "";
+  draw();
+  setTimeout(lookTasks, 150);
+  let error = "";
+  try {
+    await call("POST", site.path(vm.id, verb), body);
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    error = why(e);
+  } finally {
+    site.busy.delete(vm.id);
+  }
+  if (shots.key === key) shots.error = error;
+  // Its settings may be others now.
+  detail.at = -Infinity;
+  lookShots(site, vm, true);
+  lookTasks();
+  site.refresh();
+}
+const shotOf = (at) => shots.list.find((shot) => shot.id === at.dataset.shot);
+async function goBack(at) {
+  const [[site, vm], shot] = [namedBy(at), shotOf(at)];
+  const text = `Its disks and settings become what they were then. How they are now is kept as another snapshot, so this can be undone.`;
+  if (await ask(`Go back to ${shot.name}?`, text, "Go Back")) aboutShots(site, vm, `snapshots/${shot.id}/restore`, "Going back");
+}
+async function dropShot(at) {
+  const [[site, vm], shot] = [namedBy(at), shotOf(at)];
+  const text = "The VM stays as it is, and can no longer be taken back to this. This cannot be undone.";
+  if (await ask(`Delete the snapshot ${shot.name}?`, text, "Delete", { danger: true })) aboutShots(site, vm, `snapshots/${shot.id}/delete`, "Deleting a snapshot");
+}
+let taking = null;
+function openTaking(at) {
+  taking = namedBy(at);
+  $("taking-title").textContent = `Snapshot of ${taking[1].name}`;
+  $("taking-name").value = new Date().toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("taking").showModal();
+  $("taking-name").select();
+}
+
 // What was used over the span chosen, by a VM or by all of a server's.
 let span = "hour";
 const tables = new Set();
@@ -277,7 +338,7 @@ function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables });
+const over = () => ({ usage: spent.usage, span, tables, shots });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -299,6 +360,7 @@ function page() {
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
   if (!vm) return ["Atrium", gone("No such VM", `${site.name} has no such VM now. It may have been deleted there.`)];
   if (route.tab === "summary") look(site, vm);
+  if (route.tab === "snapshots") lookShots(site, vm);
   return [`${vm.name} – Atrium`, vmPage(site, vm, route, detail.key === named(site, vm) ? detail.settings : null, over())];
 }
 
@@ -417,7 +479,7 @@ function showMenu(site, vm, place) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const [left, top] = place(menu);
   menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
@@ -456,6 +518,9 @@ const DO = {
   "suspend-picked": () => forPicked(suspend),
   span: (at) => ((span = at.dataset.span), draw()),
   "as-table": (at) => (tables.delete(at.dataset.chart) || tables.add(at.dataset.chart), draw()),
+  take: openTaking,
+  "go-back": goBack,
+  "drop-shot": dropShot,
   "new-key": () => openKeying(null),
   "change-key": (at) => openKeying(keys.list.find((key) => key.name === at.dataset.name)),
   "revoke-key": (at) => revoke(keys.list.find((key) => key.name === at.dataset.name)),
@@ -680,6 +745,13 @@ $("adding-form").onsubmit = async (event) => {
   } finally {
     $("adding-go").disabled = false;
   }
+};
+
+$("taking-cancel").onclick = () => $("taking").close();
+$("taking-form").onsubmit = (event) => {
+  event.preventDefault();
+  $("taking").close();
+  aboutShots(...taking, "snapshots", "Taking a snapshot", { name: $("taking-name").value });
 };
 
 // The dialog for a new key, or with one for its role. A new one is shown in it, once.

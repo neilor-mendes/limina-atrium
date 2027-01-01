@@ -32,6 +32,7 @@ use crate::limina::Vm;
 use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
+use crate::snapshots::Snapshot;
 use crate::tasks::{self, Tasks};
 use crate::tries::Tries;
 use crate::usage::{Series, Span};
@@ -218,6 +219,12 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/agree", post(agree))
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
+        .route("/api/vms/{id}/snapshots", get(snapshots).post(snapshot))
+        .route("/api/vms/{id}/snapshots/{snapshot}/restore", post(go_back))
+        .route(
+            "/api/vms/{id}/snapshots/{snapshot}/delete",
+            post(drop_snapshot),
+        )
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
@@ -596,6 +603,45 @@ async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<
     blocking(app, move |c| c.suspend(&id)).await.map(Json)
 }
 
+async fn snapshots(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Snapshot>>, Failure> {
+    blocking(app, move |c| c.snapshots(&id)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct Snap {
+    name: String,
+}
+
+async fn snapshot(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(Snap { name }): Json<Snap>,
+) -> Result<Json<Snapshot>, Failure> {
+    blocking(app, move |c| c.take_snapshot(&id, &name))
+        .await
+        .map(Json)
+}
+
+async fn go_back(
+    State(app): State<App>,
+    Path((id, snapshot)): Path<(String, String)>,
+) -> Result<Json<Snapshot>, Failure> {
+    blocking(app, move |c| c.go_back(&id, &snapshot))
+        .await
+        .map(Json)
+}
+
+async fn drop_snapshot(
+    State(app): State<App>,
+    Path((id, snapshot)): Path<(String, String)>,
+) -> Result<StatusCode, Failure> {
+    blocking(app, move |c| c.remove_snapshot(&id, &snapshot)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn usage(
     State(app): State<App>,
     Path((id, span)): Path<(String, Span)>,
@@ -739,6 +785,18 @@ mod tests {
             ("POST", "/api/servers/x/vms/u/%73tart", Role::Administrator),
             ("POST", "/api/vms/new", Role::Administrator),
             ("POST", "/api/vms/no/agree", Role::Administrator),
+            ("GET", "/api/vms/u/snapshots", Role::Viewer),
+            ("POST", "/api/vms/no/snapshots", Role::Operator),
+            (
+                "POST",
+                "/api/vms/no/snapshots/s/restore",
+                Role::Administrator,
+            ),
+            (
+                "POST",
+                "/api/vms/no/snapshots/s/delete",
+                Role::Administrator,
+            ),
             ("POST", "/api/vms/no/clone", Role::Administrator),
             ("POST", "/api/vms/no/delete", Role::Administrator),
             ("POST", "/api/vms/no/settings", Role::Administrator),

@@ -25,6 +25,7 @@ use crate::clone;
 use crate::limina::{self, State, Vm};
 use crate::mac::Mac;
 use crate::settings::{self, Change, Drive, SerialConsole, Settings};
+use crate::snapshots::{self, Snapshot};
 use crate::usage::{self, Series, Span};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
@@ -415,6 +416,74 @@ impl Control {
         Ok(())
     }
 
+    pub fn snapshots(&self, id: &str) -> Result<Vec<Snapshot>, Refusal> {
+        Ok(snapshots::list(&self.find(id)?.path)?)
+    }
+
+    pub fn take_snapshot(&self, id: &str, name: &str) -> Result<Snapshot, Refusal> {
+        // It names no file, so it can have a time in it.
+        let name = name.trim();
+        let good =
+            !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control);
+        if !good {
+            let why = "A snapshot needs a name of one line, of up to 100 characters.";
+            return Err(anyhow::anyhow!(why).into());
+        }
+        self.at_rest(id, "taking a snapshot of it", |vm| {
+            snapshots::take(vm, name)
+        })
+    }
+
+    /// Answers the snapshot of what the VM was until now.
+    pub fn go_back(&self, id: &str, snapshot: &str) -> Result<Snapshot, Refusal> {
+        self.known(id, snapshot)?;
+        self.at_rest(id, "going back", |vm| snapshots::go_back(vm, snapshot))
+    }
+
+    pub fn remove_snapshot(&self, id: &str, snapshot: &str) -> Result<(), Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let vm = self.known(id, snapshot)?;
+        Ok(snapshots::remove(&vm.path, snapshot)?)
+    }
+
+    /// The VM, if it has that snapshot: what is asked for is a name from a list, and not a path.
+    fn known(&self, id: &str, snapshot: &str) -> Result<Vm, Refusal> {
+        let vm = self.find(id)?;
+        if snapshots::list(&vm.path)?.iter().any(|s| s.id == snapshot) {
+            return Ok(vm);
+        }
+        Err(Refusal::Conflict(format!(
+            "{} has no such snapshot any more.",
+            vm.name
+        )))
+    }
+
+    /// Do something with the files of a VM that is off, and stays so meanwhile.
+    fn at_rest<T>(
+        &self,
+        id: &str,
+        what: &str,
+        does: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T, Refusal> {
+        // Neither a start nor a change of it is under way, then.
+        let _asked = self.asked();
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let Some(_stopped) = settings::hold_stopped(&vm.path)? else {
+            let why = format!("{} is running. Stop it before {what}.", vm.name);
+            return Err(Refusal::Conflict(why));
+        };
+        if limina::has_session(&vm.path) {
+            return Err(Refusal::Conflict(format!(
+                "{} is suspended, and its disks are as its session left them. Resume it and shut \
+                 it down first.",
+                vm.name
+            )));
+        }
+        Ok(does(&vm.path)?)
+    }
+
     pub fn find(&self, id: &str) -> Result<Vm, Refusal> {
         let mut found: Vec<Vm> = self.list()?;
         found.retain(|vm| vm.id.as_deref() == Some(id));
@@ -779,6 +848,30 @@ if ($verb eq 'create') {
         let mut control = Control::new(limina, Some(library.to_path_buf()), None);
         control.trash = |path| Ok(std::fs::rename(path, path.with_extension("trashed"))?);
         control
+    }
+
+    #[test]
+    fn a_vm_that_is_up_or_suspended_has_no_snapshot_taken() {
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let then = control.take_snapshot("u", " 1/2, 07:18 ").unwrap();
+        assert_eq!(then.name, "1/2, 07:18");
+        assert!(control.take_snapshot("u", " ").is_err());
+        let conflict = |r: Result<Snapshot, Refusal>, what: &str| match r {
+            Err(Refusal::Conflict(why)) => assert!(why.contains(what), "{why}"),
+            other => panic!("{other:?}"),
+        };
+        conflict(control.go_back("u", "../vm"), "no such snapshot");
+        control.start("u").unwrap();
+        conflict(control.take_snapshot("u", "x"), "is running");
+        conflict(control.go_back("u", &then.id), "is running");
+        control.suspend("u").unwrap();
+        conflict(control.go_back("u", &then.id), "suspended");
+        std::fs::remove_file(lib.path().join("vm.liminavm/run/snapshot.bin")).unwrap();
+        control.go_back("u", &then.id).unwrap();
+        control.remove_snapshot("u", &then.id).unwrap();
+        assert_eq!(control.snapshots("u").unwrap().len(), 1);
     }
 
     #[test]
