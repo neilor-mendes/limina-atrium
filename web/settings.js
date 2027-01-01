@@ -18,6 +18,9 @@ let form = {};
 // The drives, in the order the VM tries them: {drive, info} with what is asked of the server, and
 // what it said of one the VM has. `gone` is one that Save detaches.
 let drives = [];
+// The networks after the first: {key, index} with the setting in the form that holds each, and its
+// place among those the VM has. `gone` is one that Save removes.
+let cards = [];
 let resetTpm = false;
 let saving = false;
 let state = null;
@@ -52,7 +55,7 @@ const DEVICES = [
   {
     tab: "hardware", id: "network", title: "Network", icon: "network", say: (v) => [titleOf("network", v), v.network === "nat" ? (v.ssh_port ? `SSH on port ${v.ssh_port}` : "SSH port automatic") : ""],
     rows: [
-      { key: "network", label: "Network", kind: "choice", help: "How the guest reaches the network.", options: networkChoices },
+      { key: "network", label: "Network", kind: "choice", help: "How the guest reaches the network.", options: () => [...choices(["none", "None", "no network device."]), ...networkChoices("network", "You reach the guest through the SSH port.")] },
       { key: "ssh_port", label: "SSH port", kind: "number", min: 0, max: 65535, outside: true, off: () => form.network !== "nat" && "Used with NAT.", note: () => "0 = automatic", help: "The port on the Mac forwarded to the guest's SSH, with NAT." },
     ],
   },
@@ -125,23 +128,42 @@ const DEVICES = [
 const ROWS = DEVICES.flatMap((d) => d.rows);
 const titleOf = (key, values) => ROWS.find((r) => r.key === key).options().find((o) => o.value === values[key])?.title || "";
 
-function networkChoices() {
-  const nets = choices(["none", "None", "no network device."], ["nat", "NAT", "shares the Mac's connection. You reach the guest through the SSH port."]);
+// The kinds of network there are for the one in the form's `key`.
+function networkChoices(key, reach) {
+  const nets = choices(["nat", "NAT", `shares the Mac's connection. ${reach}`]);
   const tip = "joins this interface's network with an address from its router, like another machine there. Goes around the Mac's VPN.";
   for (const u of shown.mac.uplinks) nets.push({ value: `bridged:${u.name}`, title: `Bridged: ${u.label}`, tip });
   // The one it is on now, though the Mac does not offer it at the moment.
-  if (!nets.some((n) => n.value === base.network)) {
-    const name = base.network.slice("bridged:".length);
-    nets.push({ value: base.network, title: name ? `Bridged: ${name} (not available now)` : "Bridged: no interface chosen", tip: "the VM cannot start until an interface is chosen." });
+  const was = base[key];
+  if (was && was !== "none" && !nets.some((n) => n.value === was)) {
+    const name = was.slice("bridged:".length);
+    nets.push({ value: was, title: name ? `Bridged: ${name} (not available now)` : "Bridged: no interface chosen", tip: "the VM cannot start until an interface is chosen." });
   }
   return nets;
+}
+
+// A network as the form has it, and as the server does.
+const netValue = (net) => (net.mode === "bridged" ? `bridged:${net.uplink || ""}` : net.mode);
+function netOf(value) {
+  const [mode, uplink] = value.split(":");
+  return mode === "bridged" ? { mode, uplink } : { mode };
+}
+
+// A network after the first, as a device.
+function cardDevice(card) {
+  const options = () => networkChoices(card.key, "The SSH port is the first network's.");
+  return {
+    id: card.key, title: `Network ${cards.indexOf(card) + 2}`, icon: "network",
+    say: (v) => [options().find((o) => o.value === v[card.key])?.title || ""],
+    rows: [{ key: card.key, label: "Network", kind: "choice", help: "Another network device. The guest sets it up as its own. Needs a Limina that gives a VM several.", options }],
+  };
 }
 
 // The server's settings as the form has them.
 function valuesOf(s) {
   const fixed = s.resolution.includes("x");
   const values = { name: s.name || "", colour: s.colour || "", display_mode: fixed ? "fixed" : s.resolution, fixed_size: fixed ? s.resolution : s.mac.resolutions[0] };
-  values.network = s.network.mode === "bridged" ? `bridged:${s.network.uplink || ""}` : s.network.mode;
+  values.network = netValue(s.network);
   for (const { key } of ROWS) values[key] ??= s[key];
   return values;
 }
@@ -154,10 +176,9 @@ function changes() {
   delete what.fixed_size;
   const size = form.display_mode === "fixed" ? form.fixed_size : form.display_mode;
   if (size !== shown.resolution) what.resolution = size;
-  if (what.network) {
-    const [mode, uplink] = what.network.split(":");
-    what.network = mode === "bridged" ? { mode, uplink } : { mode };
-  }
+  if (what.network) what.network = netOf(what.network);
+  const nets = cards.filter((c) => !c.gone).map((c) => ({ index: c.index, ...netOf(form[c.key]) }));
+  if (cards.some((c) => c.gone || c.index === undefined || form[c.key] !== base[c.key])) what.more_networks = nets;
   // Kept with the VM, and used when it has NAT again.
   if (form.network !== "nat") delete what.ssh_port;
   if (resetTpm) what.reset_tpm = true;
@@ -172,6 +193,10 @@ const isDirty = () => shown !== null && Object.keys(changes()).length > 0;
 function take(answer) {
   shown = answer;
   base = valuesOf(answer);
+  cards = (answer.more_networks || []).map((net, index) => {
+    base[`network-${index}`] = netValue(net);
+    return { key: `network-${index}`, index };
+  });
   form = { ...base };
   resetTpm = false;
   drives = answer.order.map((place) => ({ drive: { ...place }, info: answer[`${place.kind}s`][place.index] }));
@@ -286,8 +311,10 @@ async function editDevice(device) {
   await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
   inputs.clear();
   $("device-rows").replaceChildren();
-  if (dialog.returnValue !== "yes") ({ form, resetTpm, drives } = before);
+  const agreed = dialog.returnValue === "yes";
+  if (!agreed) ({ form, resetTpm, drives } = before);
   draw();
+  return agreed;
 }
 $("device-cancel").onclick = () => $("device").close();
 
@@ -351,8 +378,22 @@ function rowsOf(which) {
     const starts = drives.length > 1 && d === first && !say.note;
     return { ...say, id: idOf(d), name: nameOf(d), parts: [...say.parts, starts && "starts first"].filter(Boolean), acts: say.acts.map((act) => ({ ...act, locked: shown.open !== "all" })) };
   });
+  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...cards.map(describeCard));
   out.splice(2, 0, ...listed);
   return out;
+}
+
+function describeCard(card) {
+  const device = cardDevice(card);
+  const isNew = card.index === undefined;
+  const act = (title, does) => ({ title, does, locked: shown.open !== "all" });
+  const remove = () => (isNew ? cards.splice(cards.indexOf(card), 1) : (card.gone = true));
+  return {
+    id: card.key, icon: device.icon, name: device.title,
+    parts: [...device.say(isNew ? form : base), form.network === "none" && "off, as the first is"].filter(Boolean),
+    note: isNew ? "Added when you save" : card.gone ? "Removed when you save" : pendingOf(device),
+    acts: card.gone ? [act("Keep", () => delete card.gone)] : [act("Edit…", () => editDevice(device)), act("Remove", remove)],
+  };
 }
 
 function draw() {
@@ -368,7 +409,7 @@ function draw() {
     h("span", { class: "wrap-anywhere whitespace-normal", title: r.path }, r.swatch && h("span", { class: `mr-2 inline-block size-3 rounded-full bg-vm-${r.swatch}` }), r.parts.join(" · "), r.note && h("span", { class: `ml-3 font-medium ${r.tone || "text-warning"}` }, r.note)),
   ], { "data-row": r.id, "aria-selected": String(r.id === chosen) }));
   const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
-  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts."), trash));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, Limina asks you on the Mac before the VM next starts."), trash));
 
   const dirty = isDirty();
   const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
@@ -509,6 +550,7 @@ async function enterPath(what, title, go, done) {
 $("add-menu").addEventListener("beforetoggle", (event) => {
   if (event.newState !== "open") return;
   const at = $("add").getBoundingClientRect();
+  $("add-network").disabled = cards.filter((c) => !c.gone).length >= 7;
   Object.assign($("add-menu").style, { left: `${at.left}px`, right: "auto", top: `${at.bottom + 4}px`, bottom: "auto" });
 });
 for (const item of $("add-menu").children) item.addEventListener("click", () => $("add-menu").hidePopover());
@@ -525,6 +567,26 @@ $("add-new").onclick = async () => {
 };
 $("add-image").onclick = () => enterPath("disk", "Add a disk image", "Add", (path) => add({ kind: "attach-disk", path }));
 $("add-cd").onclick = () => enterPath("cd", "Add a CD or installer", "Add", (path) => add({ kind: "attach-cdrom", path }));
+
+// The first is the one that has the SSH port, so a VM without a network gets that one.
+let newCards = 0;
+$("add-network").onclick = async () => {
+  if (form.network === "none") {
+    chosen = "network";
+    const was = form.network;
+    form.network = "nat";
+    if (!(await editDevice(DEVICES.find((d) => d.id === "network")))) form.network = was;
+    return draw();
+  }
+  const card = { key: `network-new-${++newCards}` };
+  const other = form.network === "nat" && shown.mac.uplinks[0];
+  form[card.key] = other ? `bridged:${other.name}` : "nat";
+  cards.push(card);
+  chosen = card.key;
+  draw();
+  if (!(await editDevice(cardDevice(card)))) cards.splice(cards.indexOf(card), 1);
+  draw();
+};
 
 // ---- Going about the page, and saving
 

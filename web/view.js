@@ -104,7 +104,8 @@ const isUp = (vm) => !vm.problem && vm.state !== "stopped" && vm.state !== "susp
 const canStart = (vm) => vm.id && !vm.problem && !isUp(vm);
 const canStop = (vm) => vm.id && (vm.state === "running" || vm.state === "paused-disk-full");
 const canForce = (vm) => vm.id && isUp(vm) && vm.state !== "parked";
-const reached = (vm) => (vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address || "");
+const others = (vm) => (vm.more_addresses || []).filter(Boolean);
+const reached = (vm) => [vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address, ...others(vm)].filter(Boolean).join(", ");
 
 // Everything about one VM that a row, the tree or a button needs to name it.
 const named = (site, vm) => `${site.id}/${vm.id || `~${vm.name}`}`;
@@ -336,7 +337,8 @@ function vmPage(site, vm, route, settings, over) {
   const disks = settings?.disks || [];
   const room = disks.reduce((sum, d) => sum + (d.size || 0), 0);
   const taken = disks.reduce((sum, d) => sum + (d.allocated || 0), 0);
-  const nets = { none: "None", nat: "NAT", bridged: `Bridged${settings?.network.uplink ? ` to ${settings.network.uplink}` : ""}` };
+  const netName = ({ mode, uplink }) => ({ none: "None", nat: "NAT" })[mode] || `Bridged${uplink ? ` to ${uplink}` : ""}`;
+  const nets = settings && (settings.network.mode === "none" ? [settings.network] : [settings.network, ...(settings.more_networks || [])]).map(netName).join(", ");
   const open = (to, label, glyph) => h("a", { class: "btn flex-1", href: pageOf(site, vm, to) }, icon(glyph), label);
   return [top, scroll(`vm ${key}`, notes, !vm.problem && h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]", "data-key": "summary" },
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
@@ -347,5 +349,5 @@ function vmPage(site, vm, route, settings, over) {
       h("section", { class: "panel overflow-hidden" },
         h("a", { class: "relative block h-52 bg-glass", href: pageOf(site, vm, "console"), "aria-label": `Open the console of ${vm.name}` }, isUp(vm) && !site.offline ? h("iframe", { class: "pointer-events-none h-full w-full", tabindex: "-1", "aria-hidden": "true", title: "", src: `/console?${query}&preview`, "data-key": "preview" }) : h("span", { class: "grid h-full place-items-center text-help text-chrome-muted", "data-key": "off" }, "Not running")),
         h("div", { class: "flex gap-2 border-t border-line p-2" }, open("console", "Console", "term"), open("screen", "Screen", "display"))),
-      panel("General", facts([["Server", link(serverPage(site), site.name)], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", settings && nets[settings.network.mode]], ["Address", vm.address], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
+      panel("General", facts([["Server", link(serverPage(site), site.name)], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", nets], ["Address", [vm.address, ...others(vm)].filter(Boolean).join(", ")], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
 }

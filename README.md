@@ -190,6 +190,10 @@ What a server's VMs use is the sum of what limina measures of each: it is not al
 Choose a row and **Edit…** it, or double-click it. Nothing is written until **Save**, the disks
 included, and what was changed in one tab is saved with the other's.
 
+- A VM can have up to eight networks: **Add ▸ Network…** makes one after the first, NAT or bridged.
+  The first has the SSH port, and turning it off turns off the others. It takes a limina that gives
+  a VM several; an older one uses the first and says so. limina asks on the Mac before a VM joins a
+  network it was not on before.
 - A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.

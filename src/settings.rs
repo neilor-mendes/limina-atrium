@@ -18,7 +18,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 
@@ -164,7 +164,23 @@ struct Network {
     #[serde(default)]
     ssh_port: u16,
     uplink: Option<String>,
+    #[serde(default)]
+    mac: String,
 }
+
+impl Network {
+    fn net(&self) -> Net {
+        match self.mode.as_deref() {
+            Some("bridged") => Net::Bridged {
+                uplink: self.uplink.clone(),
+            },
+            _ => Net::Nat,
+        }
+    }
+}
+
+/// The most networks limina gives a VM.
+const MAX_NETWORKS: usize = 8;
 
 /// How much of a VM can be changed as it is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -226,6 +242,8 @@ pub struct Settings {
     /// Whether its GPU could use that.
     pub metal_possible: bool,
     pub network: Net,
+    /// The networks after that one. They are off when it is.
+    pub more_networks: Vec<Net>,
     /// 0 is any free port. Used with NAT, and kept without.
     pub ssh_port: u16,
     pub tpm: bool,
@@ -252,6 +270,15 @@ pub enum Net {
     Bridged {
         uplink: Option<String>,
     },
+}
+
+/// A network after the first.
+#[derive(Debug, Deserialize)]
+pub struct MoreNet {
+    /// Its place among those the VM has; none for a new one.
+    pub index: Option<usize>,
+    #[serde(flatten)]
+    pub net: Net,
 }
 
 /// A drive, by its place among its kind in `vm.toml`.
@@ -300,6 +327,8 @@ pub struct Change {
     pub edge_hold: Option<String>,
     pub metal_transport: Option<bool>,
     pub network: Option<Net>,
+    /// Every network after the first that is to be there.
+    pub more_networks: Option<Vec<MoreNet>>,
     pub ssh_port: Option<u16>,
     pub tpm: Option<bool>,
     /// Have the next start make a new TPM. What is sealed to the one there is lost.
@@ -357,6 +386,7 @@ impl Change {
                 edge_hold: None,
                 metal_transport: None,
                 network: None,
+                more_networks: None,
                 tpm: None,
                 reset_tpm: false,
                 machine: None,
@@ -386,6 +416,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
     });
     let folder = bundle.file_stem().unwrap_or_default();
     let (network, ssh_port) = (def.network(), def.ssh_port());
+    let more_networks = def.more_networks().iter().map(Network::net).collect();
     let order = def.order();
     let (hardware, display) = (def.hardware, def.display);
     let or = |value: Option<String>, choices: &[&str]| value.unwrap_or_else(|| choices[0].into());
@@ -410,6 +441,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         metal_possible: display.gpu.as_deref() != Some("software-2d"),
         memory: hardware.memory,
         network,
+        more_networks,
         ssh_port,
         tpm: hardware.tpm,
         tpm_state: bundle.join(TPM).exists(),
@@ -449,14 +481,15 @@ fn edge_hold(value: Option<f64>) -> &'static str {
 impl Definition {
     fn network(&self) -> Net {
         match self.networks.first() {
-            Some(n) if self.network_off.is_none() => match n.mode.as_deref() {
-                Some("bridged") => Net::Bridged {
-                    uplink: n.uplink.clone(),
-                },
-                _ => Net::Nat,
-            },
+            Some(n) if self.network_off.is_none() => n.net(),
             _ => Net::None,
         }
+    }
+
+    /// Those after the first, which is not in the list while the network is off.
+    fn more_networks(&self) -> &[Network] {
+        let first = usize::from(self.network_off.is_none());
+        self.networks.get(first..).unwrap_or_default()
     }
 
     fn ssh_port(&self) -> u16 {
@@ -836,34 +869,98 @@ fn set(doc: &mut DocumentMut, def: &Definition, change: &Change) -> Result<()> {
         let net = entries(doc, "network")?.get_mut(0).context("no network")?;
         put(net, "ssh_port", value(i64::from(port)));
     }
+    if let Some(more) = &change.more_networks {
+        set_more_networks(doc, def, *net != Net::None, more)?;
+    }
     Ok(())
 }
 
-/// Turn the network off, on, or to another kind. One that is off keeps its entry, with its MAC and
-/// SSH port, under `[network_off]`.
-fn set_network(doc: &mut DocumentMut, def: &Definition, net: &Net) -> Result<()> {
-    let (mode, uplink) = match net {
-        Net::None => {
-            let list = entries(doc, "network")?;
-            let mut entry = list.get(0).context("no network")?.clone();
-            list.remove(0);
-            if list.is_empty() {
-                doc.remove("network");
+/// Make the networks after the first what `more` says. `first` is whether that is in the list now.
+fn set_more_networks(
+    doc: &mut DocumentMut,
+    def: &Definition,
+    first: bool,
+    more: &[MoreNet],
+) -> Result<()> {
+    ensure!(
+        more.len() < MAX_NETWORKS,
+        "A VM can have up to {MAX_NETWORKS} networks."
+    );
+    let had = def.more_networks();
+    let same = |(n, m): (usize, &MoreNet)| m.index == Some(n) && had[n].net() == m.net;
+    if more.len() == had.len() && more.iter().enumerate().all(same) {
+        return Ok(());
+    }
+    ensure!(first, "Turn the VM's network on to have more than one.");
+    let mut macs: Vec<String> = (def.networks.iter().chain(&def.network_off))
+        .map(|n| n.mac.to_lowercase())
+        .collect();
+    let list = entries(doc, "network")?;
+    let mut before: Vec<Option<Table>> = list.iter().cloned().map(Some).collect();
+    let mut after = vec![before[0].take().context("no network")?];
+    for m in more {
+        let mut entry = match m.index {
+            Some(n) => before
+                .get_mut(n + 1)
+                .and_then(Option::take)
+                .context("That network is not there.")?,
+            None => {
+                let mac = (1..)
+                    .map(|n| mac_for(&format!("{}/{n}", def.identity.uuid)))
+                    .find(|mac| !macs.contains(mac))
+                    .context("no address left")?;
+                let mut entry = Table::new();
+                entry.insert("mac", value(&mac));
+                macs.push(mac);
+                entry
             }
-            entry.set_position(None);
-            doc.insert("network_off", Item::Table(entry));
-            return Ok(());
+        };
+        if m.index.is_none_or(|n| had[n].net() != m.net) {
+            put_net(&mut entry, &m.net)?;
         }
-        Net::Nat => ("nat", None),
+        after.push(entry);
+    }
+    // Where each stood in the file would otherwise decide which is first.
+    after.iter_mut().for_each(|t| t.set_position(None));
+    *list = after.into_iter().collect();
+    Ok(())
+}
+
+/// Write how a network is reached into its entry.
+fn put_net(entry: &mut dyn TableLike, net: &Net) -> Result<()> {
+    match net {
+        Net::None => bail!("A network is NAT or bridged."),
+        Net::Nat => {
+            put(entry, "mode", value("nat"));
+            entry.remove("uplink");
+        }
         Net::Bridged { uplink } => {
             let uplink = uplink.as_deref().unwrap_or_default();
             ensure!(
                 !uplink.is_empty() && uplink.chars().all(|c| c.is_ascii_alphanumeric()),
                 "Choose the Mac's interface the VM is to be bridged onto."
             );
-            ("bridged", Some(uplink))
+            put(entry, "mode", value("bridged"));
+            put(entry, "uplink", value(uplink));
         }
-    };
+    }
+    Ok(())
+}
+
+/// Turn the network off, on, or to another kind. One that is off keeps its entry, with its MAC and
+/// SSH port, under `[network_off]`.
+fn set_network(doc: &mut DocumentMut, def: &Definition, net: &Net) -> Result<()> {
+    if *net == Net::None {
+        let list = entries(doc, "network")?;
+        let mut entry = list.get(0).context("no network")?.clone();
+        list.remove(0);
+        if list.is_empty() {
+            doc.remove("network");
+        }
+        entry.set_position(None);
+        doc.insert("network_off", Item::Table(entry));
+        return Ok(());
+    }
     if def.network_off.is_some() || def.networks.is_empty() {
         let kept = doc.remove("network_off").and_then(|n| n.into_table().ok());
         let mut entry = kept.unwrap_or_else(|| {
@@ -880,14 +977,7 @@ fn set_network(doc: &mut DocumentMut, def: &Definition, net: &Net) -> Result<()>
         *list = std::iter::once(entry).chain(others).collect();
     }
     let entry = entries(doc, "network")?.get_mut(0).context("no network")?;
-    put(entry, "mode", value(mode));
-    match uplink {
-        Some(uplink) => put(entry, "uplink", value(uplink)),
-        None => {
-            entry.remove("uplink");
-        }
-    }
-    Ok(())
+    put_net(entry, net)
 }
 
 /// The MAC limina gives a VM: made from its id, so it is the same each time.
@@ -1264,6 +1354,7 @@ fn number_and_unit(text: &str) -> Option<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const TOML: &str = r#"# mine
 config_version = 1
@@ -1595,7 +1686,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             "colour": null, "cpus": 4, "cpu_reclaim": "disabled", "memory": "8G",
             "reclaim": "moderate", "ipa_granule": "4k", "serial_console": "off", "window": true,
             "screen": false, "resolution": "host", "notch": "avoid", "edge_hold": "standard",
-            "metal_transport": false, "metal_possible": true, "network": {"mode": "nat"},
+            "metal_transport": false, "metal_possible": true, "network": {"mode": "nat"}, "more_networks": [],
             "ssh_port": 0, "tpm": false, "tpm_state": false, "machine": "acpi",
             "nested_virt": false, "snd": true, "snd_short_steps": true,
         });
@@ -1660,6 +1751,64 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         let now = read(vm.0.path()).unwrap();
         assert_eq!((now.network, now.ssh_port), (Net::Nat, 2240));
         assert!(!vm.toml().contains("uplink"));
+    }
+
+    #[test]
+    fn a_vm_has_several_networks() {
+        let vm = Vm::new();
+        let en0 = Net::Bridged {
+            uplink: Some("en0".into()),
+        };
+        let more = || read(vm.0.path()).unwrap().more_networks;
+        vm.change(r#"{"more_networks":[]}"#).unwrap();
+        assert_eq!(vm.toml(), TOML, "nothing changed");
+        vm.change(r#"{"more_networks":[{"mode":"bridged","uplink":"en0"},{"mode":"nat"}]}"#)
+            .unwrap();
+        assert_eq!(more(), [en0.clone(), Net::Nat]);
+        let toml = vm.toml();
+        let macs: HashSet<&str> = toml.lines().filter(|l| l.starts_with("mac")).collect();
+        assert_eq!(macs.len(), 3, "each has its own: {toml}");
+        assert!(toml.find("02:00:00").unwrap() < toml.find("en0").unwrap());
+
+        // Off, they stay, and come back after the first.
+        vm.change(r#"{"network":{"mode":"none"}}"#).unwrap();
+        assert_eq!(more(), [en0.clone(), Net::Nat]);
+        assert!(vm.change(r#"{"more_networks":[]}"#).is_err(), "it is off");
+        vm.change(r#"{"network":{"mode":"nat"}}"#).unwrap();
+        let now = read(vm.0.path()).unwrap();
+        assert_eq!((now.network, more()), (Net::Nat, vec![en0, Net::Nat]));
+
+        // One goes, another changes and keeps its address, and the one that comes has a new one.
+        let kept = vm.toml();
+        let second = kept
+            .lines()
+            .filter(|l| l.starts_with("mac"))
+            .nth(2)
+            .unwrap();
+        vm.change(
+            r#"{"more_networks":[{"index":1,"mode":"bridged","uplink":"en1"},{"mode":"nat"}]}"#,
+        )
+        .unwrap();
+        let toml = vm.toml();
+        let macs: Vec<&str> = toml.lines().filter(|l| l.starts_with("mac")).collect();
+        assert_eq!(macs[1], second);
+        assert_eq!(macs.iter().collect::<HashSet<_>>().len(), 3, "{toml}");
+
+        let nat = r#"{"mode":"nat"}"#;
+        let many = |n: usize| format!(r#"{{"more_networks":[{}]}}"#, vec![nat; n].join(","));
+        for bad in [
+            many(8).as_str(),
+            r#"{"more_networks":[{"mode":"none"}]}"#,
+            r#"{"more_networks":[{"mode":"bridged","uplink":null}]}"#,
+            r#"{"more_networks":[{"index":5,"mode":"nat"}]}"#,
+            r#"{"more_networks":[{"index":0,"mode":"nat"},{"index":0,"mode":"nat"}]}"#,
+        ] {
+            assert!(vm.change(bad).is_err(), "{bad}");
+        }
+        assert_eq!(vm.toml(), toml);
+        vm.change(&many(7)).unwrap();
+        vm.change(r#"{"more_networks":[]}"#).unwrap();
+        assert!(more().is_empty());
     }
 
     #[test]

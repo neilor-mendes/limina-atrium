@@ -109,6 +109,7 @@ struct Told {
     display: bool,
     ssh_port: Option<u16>,
     address: Option<String>,
+    more_addresses: Vec<Option<String>>,
     usage: Option<Usage>,
 }
 
@@ -125,6 +126,8 @@ pub struct Vm {
     pub memory: Option<String>,
     pub ssh_port: Option<u16>,
     pub address: Option<String>,
+    /// On the networks after the first, in their order.
+    pub more_addresses: Vec<Option<String>>,
     pub usage: Option<Usage>,
     /// Why the definition cannot be read.
     pub problem: Option<String>,
@@ -170,6 +173,7 @@ pub fn read(path: &Path) -> Vm {
         memory: None,
         ssh_port: told.ssh_port,
         address: told.address,
+        more_addresses: told.more_addresses,
         usage: told.usage,
         problem: None,
         path: path.to_path_buf(),
@@ -270,6 +274,12 @@ fn request(socket: &Path, what: &str) -> Result<Vec<String>> {
     anyhow::bail!("the answer ended early")
 }
 
+/// An address, where the value is one and not why there is none.
+fn address(value: &str) -> Option<String> {
+    let address = value.parse::<std::net::Ipv4Addr>().ok();
+    address.map(|a| a.to_string())
+}
+
 impl Told {
     /// Fold in one line of the answer. One this build does not know is a newer limina's.
     fn apply(&mut self, line: &str) {
@@ -285,9 +295,14 @@ impl Told {
             "suspending" => self.suspending = value == "yes",
             "disk-full" => self.disk_full = value == "yes",
             "ssh-port" => self.ssh_port = value.parse().ok(),
-            "address" => {
-                let address = value.parse::<std::net::Ipv4Addr>().ok();
-                self.address = address.map(|a| a.to_string());
+            "address" => self.address = address(value),
+            _ if key.starts_with("address-") => {
+                let nic = key["address-".len()..].parse::<usize>().unwrap_or(0);
+                if (2..=64).contains(&nic) {
+                    let len = self.more_addresses.len().max(nic - 1);
+                    self.more_addresses.resize(len, None);
+                    self.more_addresses[nic - 2] = address(value);
+                }
             }
             "mem-held-mib" => {
                 if let Ok(held) = value.parse() {
@@ -376,6 +391,10 @@ pub(crate) mod tests {
             "parked no",
             "stopping yes",
             "address 192.168.64.7",
+            "address-3 10.0.0.7",
+            "address-2 failed no such interface",
+            "address-1 10.0.0.1",
+            "address-999999999 10.0.0.1",
             "mem-held-mib 512",
             "cpu-permille 40",
             "something-new 1",
@@ -385,6 +404,7 @@ pub(crate) mod tests {
         }
         assert_eq!(told.ssh_port, Some(2223));
         assert_eq!(told.address.as_deref(), Some("192.168.64.7"));
+        assert_eq!(told.more_addresses, [None, Some("10.0.0.7".to_string())]);
         assert_eq!(
             told.usage,
             Some(Usage {
