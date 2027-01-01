@@ -192,17 +192,40 @@
         </div>
       </fieldset>
       <fieldset class="step grid content-start gap-4" data-step="3">
-        <legend class="mb-4 text-heading">Installer</legend>
+        <legend class="mb-4 text-heading">System</legend>
         <div class="grid content-start gap-1">
-          <label for="new-installer" class="label">Install from</label>
-          <select id="new-installer" class="field"></select>
+          <label for="new-installer" class="label">Start with</label>
+          <select id="new-installer" class="field" aria-describedby="new-hint-system"></select>
+          <p id="new-hint-system" class="new-cloud hint">The distribution's own image, with no desktop. The first VM with it waits for a download of up to 1 GB.</p>
         </div>
         <div class="new-path grid content-start gap-1">
           <label for="new-path" class="label">ISO on that Mac</label>
           <input id="new-path" class="field" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path">
           <p id="new-hint-path" class="hint">You are asked to agree to it when the VM first starts.</p>
         </div>
-        <div class="grid grid-cols-[auto_1fr] items-center gap-x-2">
+        <div class="new-cloud grid gap-4 sm:grid-cols-2">
+          <div class="grid content-start gap-1">
+            <label for="new-user" class="label">User</label>
+            <input id="new-user" class="field" required maxlength="32" pattern="[a-z_][a-z0-9_\-]*" title="Small letters, digits, - and _" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="new-hint-user">
+            <p id="new-hint-user" class="hint">May do anything with sudo.</p>
+          </div>
+          <div class="grid content-start gap-1">
+            <label for="new-password" class="label">Password</label>
+            <input id="new-password" class="field" type="password" autocomplete="new-password" aria-describedby="new-hint-password">
+            <p id="new-hint-password" class="hint">For the Console. SSH takes only the key.</p>
+          </div>
+          <div class="grid content-start gap-1 sm:col-span-2">
+            <label for="new-key" class="label">SSH public key</label>
+            <input id="new-key" class="field" placeholder="ssh-ed25519 AAAA… me@mac" autocomplete="off" spellcheck="false" aria-describedby="new-hint-key">
+            <p id="new-hint-key" class="hint">As in ~/.ssh/id_ed25519.pub. Give this, a password, or both.</p>
+          </div>
+          <div class="grid content-start gap-1 sm:col-span-2">
+            <label for="new-packages" class="label">Packages</label>
+            <input id="new-packages" class="field" placeholder="git curl" autocomplete="off" spellcheck="false" aria-describedby="new-hint-packages">
+            <p id="new-hint-packages" class="hint">Optional, with spaces between. Installed when the VM first starts.</p>
+          </div>
+        </div>
+        <div class="new-window grid grid-cols-[auto_1fr] items-center gap-x-2">
           <input id="new-window" class="check" type="checkbox" aria-describedby="new-hint-window">
           <label for="new-window" class="label">Open a window on the Mac</label>
           <p id="new-hint-window" class="hint col-start-2">Without one the VM runs in the background, and you install from here through its Screen or Console.</p>

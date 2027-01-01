@@ -3,12 +3,14 @@
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
 mod access;
+mod catalogue;
 mod clone;
 mod console;
 mod control;
 mod identity;
 mod keys;
 mod limina;
+mod login;
 mod mac;
 mod screen;
 mod server;
@@ -20,11 +22,12 @@ mod tries;
 mod usage;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use access::Role;
 use identity::Identity;
@@ -51,25 +54,86 @@ enum Command {
         /// Make an administrator's key first, and print it. It is shown this once.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "default")]
         create_key: Option<String>,
-        #[arg(long, default_value_t = 7345)]
-        port: u16,
-        /// Also serve other machines, encrypted, on this address of this Mac. Can be repeated, as
-        /// for a local network's address and a VPN's.
-        #[arg(long, value_name = "ADDRESS")]
-        listen: Vec<IpAddr>,
-        /// The limina command to use, instead of the one in /Applications/Limina.app.
-        #[arg(long, value_name = "PATH", env = "ATRIUM_LIMINA")]
-        limina: Option<PathBuf>,
-        /// A folder of ISOs to offer for new VMs. limina does not ask on the Mac before a VM made
-        /// with one of them starts, as it does for any other file.
-        #[arg(long, value_name = "FOLDER")]
-        images: Option<PathBuf>,
+        /// Started by macOS: start the VMs chosen for it, and wait for addresses there are not yet.
+        #[arg(long, hide = true)]
+        at_login: bool,
+        #[command(flatten)]
+        how: How,
     },
+    /// Have macOS start Atrium when you log in, and again if it fails.
+    #[command(subcommand)]
+    Login(LoginCommand),
     /// The keys that open the server. A change counts at once, also for one that is running.
     #[command(subcommand)]
     Key(KeyCommand),
     /// Print the fingerprint of this Mac's certificate, to compare with what a browser shows.
     Fingerprint,
+}
+
+/// What is served, and where.
+#[derive(Args)]
+struct How {
+    #[arg(long, default_value_t = 7345)]
+    port: u16,
+    /// Also serve other machines, encrypted, on this address of this Mac. Can be repeated, as
+    /// for a local network's address and a VPN's.
+    #[arg(long, value_name = "ADDRESS")]
+    listen: Vec<IpAddr>,
+    /// The limina command to use, instead of the one in /Applications/Limina.app.
+    #[arg(long, value_name = "PATH", env = "ATRIUM_LIMINA")]
+    limina: Option<PathBuf>,
+    /// A folder of ISOs to offer for new VMs. limina does not ask on the Mac before a VM made
+    /// with one of them starts, as it does for any other file.
+    #[arg(long, value_name = "FOLDER")]
+    images: Option<PathBuf>,
+}
+
+impl How {
+    /// The same again, for a command that is run from elsewhere.
+    fn args(&self) -> Result<Vec<String>> {
+        let mut args = vec!["--port".to_string(), self.port.to_string()];
+        for ip in &self.listen {
+            args.extend(["--listen".into(), ip.to_string()]);
+        }
+        if let Some(limina) = &self.limina {
+            let at = control::find_limina(Some(limina.clone()))?;
+            args.extend(["--limina".into(), text(&at)?]);
+        }
+        if let Some(images) = folder(self.images.as_deref())? {
+            args.extend(["--images".into(), text(&images)?]);
+        }
+        Ok(args)
+    }
+}
+
+fn text(path: &Path) -> Result<String> {
+    let text = path.to_str();
+    Ok(text
+        .with_context(|| format!("{} is not text", path.display()))?
+        .into())
+}
+
+fn folder(images: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(dir) = images else { return Ok(None) };
+    let at = dir.canonicalize().ok().filter(|d| d.is_dir());
+    let at = at.with_context(|| format!("--images: {} is not a folder", dir.display()))?;
+    Ok(Some(at))
+}
+
+#[derive(Subcommand)]
+enum LoginCommand {
+    /// Start Atrium now, and at each login, with these options of `atrium serve`.
+    On(How),
+    /// End it, and no longer start it at login. VMs go on running.
+    Off {
+        #[arg(long, default_value_t = 7345)]
+        port: u16,
+    },
+    /// Say whether it is started at login.
+    Status {
+        #[arg(long, default_value_t = 7345)]
+        port: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -114,11 +178,33 @@ fn main() -> Result<()> {
         }
         Command::Serve {
             create_key,
-            port,
-            listen,
-            limina,
-            images,
-        } => serve(keys, create_key, port, listen, limina, images)?,
+            at_login,
+            how,
+        } => serve(keys, create_key, at_login, how)?,
+        Command::Login(LoginCommand::On(how)) => {
+            need_a_key(&keys)?;
+            control::find_limina(how.limina.clone())?;
+            let log = login::on(how.port, how.args()?)?;
+            println!(
+                "Atrium is at http://localhost:{}, now and after each login.\nWhat it says is in {}",
+                how.port,
+                log.display()
+            );
+        }
+        Command::Login(LoginCommand::Off { port }) => println!(
+            "{}",
+            match login::off(port)? {
+                true => "Atrium was ended, and is no longer started at login",
+                false => "Atrium was not started at login",
+            }
+        ),
+        Command::Login(LoginCommand::Status { port }) => println!(
+            "{}",
+            match login::is_on(port) {
+                true => "Atrium is started at login",
+                false => "Atrium is not started at login",
+            }
+        ),
         Command::Fingerprint => println!("{}", identity(&keys)?.fingerprint()),
     }
     Ok(())
@@ -162,26 +248,43 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-#[tokio::main]
-async fn serve(
-    keys: Keys,
-    create_key: Option<String>,
-    port: u16,
-    listen: Vec<IpAddr>,
-    limina: Option<PathBuf>,
-    images: Option<PathBuf>,
-) -> Result<()> {
-    let limina = control::find_limina(limina)?;
-    let images = images
-        .map(|dir| {
-            let at = dir.canonicalize().ok().filter(|d| d.is_dir());
-            at.with_context(|| format!("--images: {} is not a folder", dir.display()))
-        })
-        .transpose()?;
+fn need_a_key(keys: &Keys) -> Result<()> {
     anyhow::ensure!(
-        create_key.is_some() || !keys.list()?.is_empty(),
-        "there is no key to sign in with: run `atrium serve --create-key`"
+        !keys.list()?.is_empty(),
+        "there is no key to sign in with: run `atrium key create NAME`"
     );
+    Ok(())
+}
+
+/// A network's address may come after login, as a VPN's does.
+async fn listen_when_there(ip: IpAddr, port: u16) -> TcpListener {
+    let mut said = false;
+    loop {
+        match listen_on(ip, port) {
+            Ok(listener) => return listener,
+            Err(e) if !said => {
+                eprintln!("{e:#}. Trying again until it is there.");
+                said = true;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+#[tokio::main]
+async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How) -> Result<()> {
+    let How {
+        port,
+        listen,
+        limina,
+        images,
+    } = how;
+    let limina = control::find_limina(limina)?;
+    let images = folder(images.as_deref())?;
+    if create_key.is_none() {
+        need_a_key(&keys)?;
+    }
     // The port first: a key made for a server that then does not start would be lost.
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
@@ -189,7 +292,11 @@ async fn serve(
     let port = listener.local_addr()?.port();
     let mut doors = Vec::new();
     for ip in listen {
-        doors.push((SocketAddr::new(ip, port), listen_on(ip, port)?));
+        let listener = match at_login {
+            true => None,
+            false => Some(listen_on(ip, port)?),
+        };
+        doors.push((SocketAddr::new(ip, port), listener));
     }
     let identity = if doors.is_empty() {
         None
@@ -210,7 +317,12 @@ async fn serve(
         Secrets::Keychain,
     );
     let tasks = Tasks::open(&keys.path().with_file_name("atrium.db"))?;
-    let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
+    let chosen = login::Chosen::at(keys.path().with_file_name("login.toml"));
+    let shared = server::Shared::new(control, keys, servers, tasks, chosen, name.clone());
+    shared.at_login.store(login::is_on(port), Ordering::Relaxed);
+    if at_login {
+        tokio::spawn(tasks::start_chosen(shared.clone()));
+    }
     let end = axum_server::Handle::new();
     if let Some(identity) = identity {
         let config = axum_server::tls_rustls::RustlsConfig::from_config(identity.server_config()?);
@@ -219,14 +331,22 @@ async fn serve(
             if is_public(at.ip()) {
                 println!("  Warning: this may be open to the whole internet. A VPN is safer.");
             }
-            listener.set_nonblocking(true)?;
             let router = server::router(shared.clone(), Door::network(at, &name));
-            let server = axum_server::from_tcp_rustls(listener, config.clone())?
-                .first_request_timeout(Duration::from_secs(10))
-                .handle(end.clone())
-                .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+            let (config, end) = (config.clone(), end.clone());
+            let serving = async move {
+                let listener = match listener {
+                    Some(listener) => listener,
+                    None => listen_when_there(at.ip(), at.port()).await,
+                };
+                listener.set_nonblocking(true)?;
+                axum_server::from_tcp_rustls(listener, config)?
+                    .first_request_timeout(Duration::from_secs(10))
+                    .handle(end)
+                    .serve(router.into_make_service_with_connect_info::<SocketAddr>())
+                    .await
+            };
             tokio::spawn(async move {
-                if let Err(e) = server.await {
+                if let Err(e) = serving.await {
                     eprintln!("no longer serving {at}: {e}");
                 }
             });

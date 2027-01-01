@@ -53,6 +53,24 @@ What this does and does not protect:
 - Another user of this Mac, or a web page open in your browser, cannot use it without a key.
 - A program running as you can: it can already run `limina` itself.
 
+## At login
+
+```sh
+atrium login on --images ~/ISOs    # now and at each login, with the options of `atrium serve`
+atrium login status
+atrium login off                   # also ends it; VMs go on running
+```
+
+macOS then starts Atrium when you log in, and again if it fails. To change its options, run
+`atrium login on` with the new ones. It runs the `atrium` you ran that with, so leave that where it
+is; after building it again, run `atrium login on` once more. End an Atrium in a terminal first.
+What it says is in `~/Library/Logs/app.limina.atrium.log`. macOS may ask whether it may read a folder
+such as Downloads. An address for `--listen` that is not there yet, as a VPN's, is waited for.
+
+**Start at login**, in a VM's Options, starts that VM with it, or resumes it. That is done once for
+each login, so a VM you stop stays stopped. One that needs your agreement is not started, and Recent
+tasks says so. A Mac nobody logs in to starts neither: turn on automatic login if it has to.
+
 ## From other machines
 
 ```sh
@@ -101,7 +119,8 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 |---|---|
 | `GET /api/vms` | the server's name, and its VMs with their state |
 | `GET /api/vms/new` | what a new VM can have: the ISOs offered, and the Mac's size |
-| `POST /api/vms/new` | make a VM; answers it, stopped |
+| `POST /api/vms/new` | make a VM; answers it, stopped. With a `cloud` installer it answers 202 and `making` |
+| `GET /api/vms/new/{making}` | how that is going: `doing`, and then the VM's `id` or the `error` |
 | `POST /api/vms/{id}/clone` | body `{"name": "two", "cdroms": false}` makes another like it; answers once it is made, with its `id`, or after 5 s without one |
 | `GET /api/vms/{id}/clone` | how its last clone is going: made once there is an `id`, failed if there is an `error` |
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
@@ -109,6 +128,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
+| `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
@@ -164,7 +184,22 @@ administrator's key can give a VM any file its Mac's user can read: keep those f
 
 ## Making VMs
 
-**New VM…** makes one with a blank disk, and an ISO to install from. Without a window the
+**New VM…** makes one that starts with a system on it, or with a blank disk and an ISO to install
+from.
+
+The systems are Debian 13, Ubuntu 26.04 LTS and Fedora 45: the distributions' own cloud images, with
+no desktop. Give a user, an SSH key or a password or both, and any packages; the VM sets them up when
+it first starts, and takes its name as its host name. The user has sudo without a password. The
+password is for the Console, and SSH takes only the key. The VM keeps what it was told, with a hash of
+the password, on a small disc in its folder, `setup.iso`, which can be detached in Hardware after the
+first start.
+
+An image is downloaded over HTTPS when it is first asked for, checked against the checksum the
+distribution has beside it, and kept in `~/Library/Caches/Limina Atrium` (or `$ATRIUM_CACHE`), one of
+each, for the next VM. These take 1 to 3 GB each and can be deleted at any time. Recent tasks shows
+how a download goes; closing the page does not end it, and ending Atrium does.
+
+With an ISO and no window the
 installation runs on the serial console, which Debian's installer can do; one with only a graphical
 installer needs **Window** on, and someone at the Mac.
 

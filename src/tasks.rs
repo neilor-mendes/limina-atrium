@@ -4,6 +4,7 @@
 //!
 //! It is in SQLite, in `atrium.db` beside the keys, so that it is there after a restart.
 
+use std::collections::HashMap;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +39,8 @@ pub struct Tasks {
     /// Another number whenever something changed, so that a page that asks again is told only that
     /// nothing did.
     revision: Mutex<i64>,
+    /// What a long one is at, by its id.
+    doing: Mutex<HashMap<i64, String>>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -57,6 +60,8 @@ pub struct Task {
     name: String,
     /// Why it failed.
     error: Option<String>,
+    /// What it is at, if it takes long and says so.
+    doing: Option<String>,
 }
 
 fn now_ms() -> i64 {
@@ -115,6 +120,7 @@ impl Tasks {
         Ok(Self {
             db: Mutex::new(db),
             revision: Mutex::new(now_ms()),
+            doing: Mutex::default(),
         })
     }
 
@@ -156,7 +162,15 @@ impl Tasks {
         });
     }
 
+    fn say(&self, id: i64, doing: &str) {
+        let before = held(&self.doing).insert(id, doing.to_string());
+        if before.as_deref() != Some(doing) {
+            *held(&self.revision) += 1;
+        }
+    }
+
     fn end(&self, id: i64, error: Option<&str>) {
+        held(&self.doing).remove(&id);
         self.write(|db| {
             db.execute(
                 "UPDATE task SET ended = ?, error = ? WHERE id = ?",
@@ -168,14 +182,17 @@ impl Tasks {
 
     /// The newest first.
     fn list(&self) -> Result<Vec<Task>> {
+        let doing = held(&self.doing).clone();
         let db = held(&self.db);
         let mut all = db.prepare(
             "SELECT id, begun, ended, who, what, server, server_name, vm, name, error FROM task
              ORDER BY id DESC",
         )?;
         let rows = all.query_map([], |r| {
+            let id = r.get(0)?;
             Ok(Task {
-                id: r.get(0)?,
+                id,
+                doing: doing.get(&id).cloned(),
                 begun: r.get(1)?,
                 ended: r.get(2)?,
                 who: r.get(3)?,
@@ -268,6 +285,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "clone" => "Clone",
                 "delete" => "Move to Trash",
                 "settings" => "Change settings",
+                "login" => "Change start at login",
                 _ => return None,
             };
             (what, Some(id.to_string()))
@@ -285,6 +303,35 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         vm,
         name,
     })
+}
+
+/// Start the VMs chosen for it, one after another, unless they were at this login already.
+pub async fn start_chosen(app: Arc<Shared>) {
+    let due = app.chosen.due().unwrap_or_else(|e| {
+        eprintln!("starting VMs at login: {e:#}");
+        Default::default()
+    });
+    for id in due {
+        let app = app.clone();
+        let one = tokio::task::spawn_blocking(move || {
+            let Ok(vm) = app.control.find(&id) else {
+                return;
+            };
+            if vm.pid.is_some() {
+                return;
+            }
+            let job = Job {
+                what: "Start",
+                server: None,
+                vm: Some(id.clone()),
+                name: vm.name,
+            };
+            let task = app.tasks.begin("Login", &job, None);
+            let error = app.control.start(&id).err().map(|e| e.to_string());
+            app.tasks.end(task, error.as_deref());
+        });
+        let _ = one.await;
+    }
 }
 
 /// The VMs of a server, as its API tells them.
@@ -357,6 +404,17 @@ pub async fn record(
             app.tasks.end(id, Some(why.unwrap_or(&text)));
             return Response::from_parts(parts, Body::from(body));
         }
+        if job.what == "Create VM" && response.status() == StatusCode::ACCEPTED {
+            let (parts, body) = response.into_parts();
+            let body = to_bytes(body, 64 << 10).await.unwrap_or_default();
+            let said: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let long = Long::Making(said["making"].as_str().unwrap_or_default().into());
+            tokio::spawn(async move {
+                let error = long.follow(&app, job.server.as_deref(), id).await;
+                app.tasks.end(id, error.as_deref());
+            });
+            return Response::from_parts(parts, Body::from(body));
+        }
         match job {
             Job {
                 what: "Clone",
@@ -364,13 +422,14 @@ pub async fn record(
                 vm: Some(vm),
                 ..
             } => {
-                let error = tokio::time::timeout(LOOK, follow_clone(&app, server.as_deref(), &vm));
+                let long = Long::Clone(vm);
+                let error = tokio::time::timeout(LOOK, long.follow(&app, server.as_deref(), id));
                 // Most are over by now, and are then told so at once.
                 if let Ok(error) = error.await {
                     app.tasks.end(id, error.as_deref());
                 } else {
                     tokio::spawn(async move {
-                        let error = follow_clone(&app, server.as_deref(), &vm).await;
+                        let error = long.follow(&app, server.as_deref(), id).await;
                         app.tasks.end(id, error.as_deref());
                     });
                 }
@@ -396,30 +455,51 @@ pub async fn record(
     }))
 }
 
-/// Wait for a clone of the VM to be made, however long it takes, and answer why it was not.
-async fn follow_clone(app: &Arc<Shared>, server: Option<&str>, id: &str) -> Option<String> {
-    let mut heard = Instant::now();
-    loop {
-        let now = match server {
-            Some(server) => servers::get(app, server, &format!("/api/vms/{id}/clone")).await,
-            None => app
-                .control
-                .cloning(id)
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .and_then(|c| Ok(serde_json::to_value(c)?)),
+/// What goes on after it is asked for, and can be looked at.
+enum Long {
+    /// A clone of the VM with this id.
+    Clone(String),
+    Making(String),
+}
+
+impl Long {
+    async fn look(&self, app: &Arc<Shared>, server: Option<&str>) -> Result<Value> {
+        let why = |e| anyhow::anyhow!("{e}");
+        let path = match (self, server) {
+            (Self::Clone(id), None) => {
+                return Ok(serde_json::to_value(app.control.cloning(id).map_err(why)?)?);
+            }
+            (Self::Making(token), None) => {
+                return Ok(serde_json::to_value(
+                    app.control.making(token).map_err(why)?,
+                )?);
+            }
+            (Self::Clone(id), Some(_)) => format!("/api/vms/{id}/clone"),
+            (Self::Making(token), Some(_)) => format!("/api/vms/new/{token}"),
         };
-        if let Ok(now) = now {
-            heard = Instant::now();
-            if let Some(why) = now["error"].as_str() {
-                return Some(why.to_string());
+        servers::get(app, server.unwrap_or_default(), &path).await
+    }
+
+    /// Wait until it is over, however long it takes, and answer why it failed.
+    async fn follow(&self, app: &Arc<Shared>, server: Option<&str>, task: i64) -> Option<String> {
+        let mut heard = Instant::now();
+        loop {
+            if let Ok(now) = self.look(app, server).await {
+                heard = Instant::now();
+                if let Some(why) = now["error"].as_str() {
+                    return Some(why.to_string());
+                }
+                if now["id"].is_string() {
+                    return None;
+                }
+                if let Some(doing) = now["doing"].as_str().filter(|d| !d.is_empty()) {
+                    app.tasks.say(task, doing);
+                }
+            } else if heard.elapsed() > LONGEST {
+                return Some("The server stopped telling how it was going.".into());
             }
-            if now["id"].is_string() {
-                return None;
-            }
-        } else if heard.elapsed() > LONGEST {
-            return Some("The server stopped telling how it was going.".into());
+            tokio::time::sleep(LOOK).await;
         }
-        tokio::time::sleep(LOOK).await;
     }
 }
 

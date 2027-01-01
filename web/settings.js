@@ -13,6 +13,8 @@ const vm = here();
 // As the server last told them, and the same in the form's own values.
 let shown = null;
 let role = "viewer";
+// Whether it starts at login: { on, atrium }, or null on a server that does not know.
+let login = null;
 let base = {};
 // What the form holds, by setting.
 let form = {};
@@ -415,8 +417,10 @@ function draw() {
     h("button", { type: "button", class: "flex cursor-pointer items-center gap-2 font-medium", "data-pick": r.id, "aria-pressed": String(r.id === chosen) }, icon(r.icon, "text-muted"), r.name),
     h("span", { class: "wrap-anywhere whitespace-normal", title: r.path }, r.swatch && h("span", { class: `mr-2 inline-block size-3 rounded-full bg-vm-${r.swatch}` }), r.parts.join(" · "), r.note && h("span", { class: `ml-3 font-medium ${r.tone || "text-warning"}` }, r.note)),
   ], { "data-row": r.id, "aria-selected": String(r.id === chosen) }));
+  const starts = tab === "options" && login && h("section", { class: "panel grid grid-cols-[auto_1fr] items-center gap-x-2 p-4", "data-key": "login" }, h("input", { id: "at-login", type: "checkbox", class: "check", checked: login.on, disabled: !may(role, "administrator"), "aria-describedby": "login-hint" }), h("label", { class: "label", for: "at-login" }, "Start at login"),
+    h("p", { id: "login-hint", class: "hint col-start-2" }, login.atrium ? "It starts when someone logs in on its Mac, and Atrium with them. This applies at once, without Save." : ["Atrium itself does not start at login on that Mac yet, so this has no effect. Turn that on there with ", h("code", null, "atrium login on"), "."]));
   const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
-  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), trash));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), starts, trash));
 
   const dirty = isDirty();
   const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
@@ -443,6 +447,16 @@ $("devices").addEventListener("click", async (event) => {
   const id = at.dataset.pick || at.dataset.row;
   if (!id) return;
   chosen = id;
+  draw();
+});
+$("devices").addEventListener("change", async (event) => {
+  if (event.target.id !== "at-login") return;
+  $("error").textContent = "";
+  try {
+    login = await call("POST", vm.path("login"), { on: event.target.checked });
+  } catch (e) {
+    fail(e);
+  }
   draw();
 });
 $("devices").addEventListener("dblclick", (event) => event.target.closest("tr[data-row]") && $("devices").querySelector("[data-act]:not(:disabled)")?.click());
@@ -660,6 +674,7 @@ async function load() {
   try {
     const first = !shown;
     role = await roleIn(await call("GET", vm.list));
+    login = await call("GET", vm.path("login")).catch(() => null);
     take(await read());
     $("error").textContent = "";
     if (first) visit();

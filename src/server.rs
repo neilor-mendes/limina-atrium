@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -26,9 +27,10 @@ use serde_json::json;
 
 use crate::access::{self, ROLE, Role, Who};
 use crate::console::{self, Levers};
-use crate::control::{Clone as ToClone, Cloning, Control, Means, New, Refusal};
+use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
+use crate::login::Chosen;
 use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
@@ -97,6 +99,10 @@ pub struct Shared {
     pub name: String,
     pub levers: Levers,
     pub tasks: Tasks,
+    /// The VMs to start at login.
+    pub chosen: Chosen,
+    /// Whether macOS starts this Atrium then.
+    pub at_login: AtomicBool,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
     sessions: Mutex<HashMap<String, Session>>,
     tries: Tries,
@@ -105,7 +111,14 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(control: Control, keys: Keys, servers: Servers, tasks: Tasks, name: String) -> App {
+    pub fn new(
+        control: Control,
+        keys: Keys,
+        servers: Servers,
+        tasks: Tasks,
+        chosen: Chosen,
+        name: String,
+    ) -> App {
         Arc::new(Self {
             control,
             keys,
@@ -113,6 +126,8 @@ impl Shared {
             name,
             levers: Levers::default(),
             tasks,
+            chosen,
+            at_login: AtomicBool::new(false),
             sessions: Mutex::default(),
             tries: Tries::default(),
         })
@@ -213,12 +228,14 @@ pub fn router(app: App, door: Door) -> Router {
     let guarded = Router::new()
         .route("/api/vms", get(vms))
         .route("/api/vms/new", get(means).post(create))
+        .route("/api/vms/new/{making}", get(making))
         .route("/api/vms/{id}/clone", get(cloning).post(clone))
         .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/agree", post(agree))
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
+        .route("/api/vms/{id}/login", get(login).post(set_login))
         .route("/api/vms/{id}/snapshots", get(snapshots).post(snapshot))
         .route("/api/vms/{id}/snapshots/{snapshot}/restore", post(go_back))
         .route(
@@ -527,8 +544,26 @@ async fn means(State(app): State<App>) -> Result<Json<Means>, Failure> {
     blocking(app, Control::means).await.map(Json)
 }
 
-async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Json<Vm>, Failure> {
-    blocking(app, move |c| c.create(new)).await.map(Json)
+async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Response, Failure> {
+    if !new.is_long() {
+        let vm = blocking(app, move |c| c.create(new)).await?;
+        return Ok(Json(vm).into_response());
+    }
+    let (token, new) = {
+        let begin = move |c: &Control| c.begin_making(&new).map(|token| (token, new));
+        blocking(app.clone(), begin).await?
+    };
+    let begun = Json(serde_json::json!({ "making": token }));
+    // Not one of the runtime's threads: Atrium would not end before a download does.
+    std::thread::spawn(move || app.control.make(&token, new));
+    Ok((StatusCode::ACCEPTED, begun).into_response())
+}
+
+async fn making(
+    State(app): State<App>,
+    Path(token): Path<String>,
+) -> Result<Json<Making>, Failure> {
+    blocking(app, move |c| c.making(&token)).await.map(Json)
 }
 
 async fn clone(
@@ -601,6 +636,39 @@ async fn stop(
 
 async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
     blocking(app, move |c| c.suspend(&id)).await.map(Json)
+}
+
+#[derive(Serialize)]
+struct AtLogin {
+    /// This VM is started when Atrium is, at login.
+    on: bool,
+    /// And Atrium is.
+    atrium: bool,
+}
+
+async fn login(State(app): State<App>, Path(id): Path<String>) -> Result<Json<AtLogin>, Failure> {
+    let (at, known) = (app.clone(), id.clone());
+    blocking(at, move |c| c.find(&known)).await?;
+    Ok(Json(AtLogin {
+        on: app.chosen.has(&id)?,
+        atrium: app.at_login.load(Ordering::Relaxed),
+    }))
+}
+
+#[derive(Deserialize)]
+struct SetLogin {
+    on: bool,
+}
+
+async fn set_login(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(SetLogin { on }): Json<SetLogin>,
+) -> Result<Json<AtLogin>, Failure> {
+    let (at, known) = (app.clone(), id.clone());
+    blocking(at, move |c| c.find(&known)).await?;
+    app.chosen.set(&id, on)?;
+    login(State(app), Path(id)).await
 }
 
 async fn snapshots(
@@ -723,7 +791,8 @@ mod tests {
         let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
         let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
-        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
+        let chosen = Chosen::at(dir.path().join("login.toml"));
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, chosen, "mac".into());
         Site { dir, app, key }
     }
 
@@ -766,6 +835,7 @@ mod tests {
             ("GET", "/api/me", Role::Viewer),
             ("GET", "/api/vms", Role::Viewer),
             ("GET", "/api/vms/new", Role::Viewer),
+            ("GET", "/api/vms/new/x", Role::Viewer),
             ("GET", "/api/vms/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/clone", Role::Viewer),
@@ -786,6 +856,8 @@ mod tests {
             ("POST", "/api/vms/new", Role::Administrator),
             ("POST", "/api/vms/no/agree", Role::Administrator),
             ("GET", "/api/vms/u/snapshots", Role::Viewer),
+            ("GET", "/api/vms/u/login", Role::Viewer),
+            ("POST", "/api/vms/no/login", Role::Administrator),
             ("POST", "/api/vms/no/snapshots", Role::Operator),
             (
                 "POST",
@@ -832,6 +904,67 @@ mod tests {
             }
         }
         assert!(!site.dir.path().join("calls").exists());
+    }
+
+    #[tokio::test]
+    async fn making_a_vm_with_a_system_is_a_task_until_it_is_over() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        for (name, image, error) in [
+            ("Box", "debian-13", json!(null)),
+            ("No", "fedora-45", json!("downloading: no network")),
+        ] {
+            let asked = json!({"name": name, "cpus": 1, "memory": "1G", "disk": "8G",
+                "window": false,
+                "installer": {"cloud": {"image": image, "user": "me", "password": "x"}}});
+            let (status, _, body) =
+                send(&site, "POST", "/api/vms/new", &auth, &asked.to_string()).await;
+            assert_eq!(status, 202, "{body}");
+            let mut last = json!(null);
+            for _ in 0..200 {
+                last = tasks(&site).await.remove(0);
+                if !last["ended"].is_null() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!((&last["name"], &last["error"]), (&json!(name), &error));
+            assert!(!last["ended"].is_null() && last["doing"].is_null());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_vms_chosen_are_started_once_and_it_is_told() {
+        let site = site();
+        bundle(site.dir.path(), "other", "v");
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let path = "/api/vms/u/login";
+        let (_, _, body) = send(&site, "GET", path, &auth, "").await;
+        assert_eq!(body, r#"{"on":false,"atrium":false}"#);
+        let (status, _, body) = send(&site, "POST", path, &auth, r#"{"on":true}"#).await;
+        assert!(status == 200 && body.contains(r#""on":true"#), "{body}");
+        let gone = send(&site, "POST", "/api/vms/no/login", &auth, r#"{"on":true}"#).await;
+        assert_eq!(gone.0, 404);
+        // One deleted since is passed over.
+        site.app.chosen.set("gone", true).unwrap();
+
+        tasks::start_chosen(site.app.clone()).await;
+        let list = tasks(&site).await;
+        let said: Vec<_> = list
+            .iter()
+            .map(|t| (&t["who"], &t["what"], &t["name"]))
+            .collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            (said[0].0, said[0].1, said[0].2),
+            (&json!("Login"), &json!("Start"), &json!("vm"))
+        );
+        send(&site, "POST", "/api/vms/u/stop", &auth, r#"{"force":true}"#).await;
+        tasks::start_chosen(site.app.clone()).await;
+        let (_, _, body) = send(&site, "GET", "/api/vms", &auth, "").await;
+        assert!(!body.contains("running"), "{body}");
     }
 
     #[tokio::test]

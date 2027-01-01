@@ -78,12 +78,13 @@ pub fn needed(method: &Method, path: &str) -> Role {
             ["me" | "vms" | "servers"]
             | ["tasks", _]
             | ["vms", "new"]
+            | ["vms", "new", _]
             | ["vms", "usage", _]
             | ["vms", _, "usage", _]
             | [
                 "vms",
                 _,
-                "clone" | "console" | "screen" | "settings" | "snapshots",
+                "clone" | "console" | "screen" | "settings" | "snapshots" | "login",
             ],
         ) => Role::Viewer,
         ("POST", ["vms", _, "start" | "stop" | "suspend" | "snapshots"]) => Role::Operator,
