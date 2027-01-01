@@ -30,6 +30,7 @@ use crate::backups::{self, Backups};
 use crate::console::{self, Levers};
 use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
+use crate::labels::{self, Labelled, Labels};
 use crate::limina::Vm;
 use crate::login::Chosen;
 use crate::screen;
@@ -103,6 +104,7 @@ pub struct Shared {
     pub tasks: Tasks,
     /// The VMs to start at login.
     pub chosen: Chosen,
+    pub labels: Labels,
     pub backups: Backups,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
@@ -114,24 +116,18 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(
-        control: Control,
-        keys: Keys,
-        servers: Servers,
-        tasks: Tasks,
-        chosen: Chosen,
-        backups: Backups,
-        name: String,
-    ) -> App {
+    pub fn new(control: Control, keys: Keys, servers: Servers, tasks: Tasks, name: String) -> App {
+        let beside = |name: &str| keys.path().with_file_name(name);
         Arc::new(Self {
+            chosen: Chosen::at(beside("login.toml")),
+            labels: Labels::at(beside("labels.toml")),
+            backups: Backups::at(beside("backups.toml")),
             control,
             keys,
             servers,
             name,
             levers: Levers::default(),
             tasks,
-            chosen,
-            backups,
             at_login: AtomicBool::new(false),
             sessions: Mutex::default(),
             tries: Tries::default(),
@@ -242,6 +238,8 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
         .route("/api/vms/{id}/login", get(login).post(set_login))
+        .route("/api/vms/{id}/labels", post(labels::set))
+        .route("/api/vms/{id}/template", post(labels::set_template))
         .route("/api/vms/{id}/backups", get(backups::show))
         .route("/api/vms/{id}/backups/schedule", post(backups::set))
         .route("/api/vms/{id}/backups/end", post(backups::end))
@@ -540,7 +538,7 @@ struct Listing {
     server: String,
     /// What who asks may do here. Another server is asked with a key of its own.
     role: Role,
-    vms: Vec<Vm>,
+    vms: Vec<Labelled>,
 }
 
 /// Run `f`, which waits on files, sockets and commands, off the threads that serve requests.
@@ -559,7 +557,8 @@ async fn vms(
     Extension(Who { role, .. }): Extension<Who>,
 ) -> Result<Json<Listing>, Failure> {
     let server = app.name.clone();
-    let vms = blocking(app, Control::list).await?;
+    let there = app.clone();
+    let vms = blocking(app, move |c| there.labels.of_all(c.list()?)).await?;
     Ok(Json(Listing { server, role, vms }))
 }
 
@@ -609,7 +608,12 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<Status
 }
 
 async fn start(State(app): State<App>, Path(id): Path<String>) -> Result<Response, Failure> {
-    started(blocking(app, move |c| Ok::<_, Failure>(c.start(&id))).await?)
+    let there = app.clone();
+    let start = move |c: &Control| {
+        there.labels.ensure_no_template(&id)?;
+        Ok::<_, Refusal>(c.start(&id))
+    };
+    started(blocking(app, start).await?)
 }
 
 #[derive(Deserialize)]
@@ -623,7 +627,12 @@ async fn agree(
     Path(id): Path<String>,
     Json(to): Json<Agree>,
 ) -> Result<Response, Failure> {
-    started(blocking(app, move |c| Ok::<_, Failure>(c.agree(&id, &to.agree))).await?)
+    let there = app.clone();
+    let start = move |c: &Control| {
+        there.labels.ensure_no_template(&id)?;
+        Ok::<_, Refusal>(c.agree(&id, &to.agree))
+    };
+    started(blocking(app, start).await?)
 }
 
 /// A VM that needs agreement is refused with what it asks, and with what says that it was shown.
@@ -690,6 +699,9 @@ async fn set_login(
 ) -> Result<Json<AtLogin>, Failure> {
     let (at, known) = (app.clone(), id.clone());
     blocking(at, move |c| c.find(&known)).await?;
+    if on {
+        app.labels.ensure_no_template(&id)?;
+    }
     app.chosen.set(&id, on)?;
     login(State(app), Path(id)).await
 }
@@ -814,16 +826,7 @@ mod tests {
         let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
         let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
-        let chosen = Chosen::at(dir.path().join("login.toml"));
-        let app = Shared::new(
-            fake(dir.path()),
-            keys,
-            servers,
-            tasks,
-            chosen,
-            Backups::at(dir.path().join("backups.toml")),
-            "mac".into(),
-        );
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
         Site { dir, app, key }
     }
 
@@ -899,6 +902,8 @@ mod tests {
             ("POST", "/api/vms/no/backups/now", Role::Operator),
             ("POST", "/api/vms/no/backups/schedule", Role::Administrator),
             ("POST", "/api/vms/no/backups/end", Role::Administrator),
+            ("POST", "/api/vms/no/labels", Role::Administrator),
+            ("POST", "/api/vms/no/template", Role::Administrator),
             ("POST", "/api/vms/no/backups/b/restore", Role::Administrator),
             ("POST", "/api/vms/no/backups/b/delete", Role::Administrator),
             ("POST", "/api/vms/no/login", Role::Administrator),
@@ -976,6 +981,46 @@ mod tests {
             assert_eq!((&last["name"], &last["error"]), (&json!(name), &error));
             assert!(!last["ended"].is_null() && last["doing"].is_null());
         }
+    }
+
+    #[tokio::test]
+    async fn a_template_is_not_started_and_labels_are_listed() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let ask = async |verb: &str, body: &str| {
+            send(&site, "POST", &format!("/api/vms/u/{verb}"), &auth, body).await
+        };
+        let sorted = r#"{"folder":" Work ","tags":["web","Web","",  "db"]}"#;
+        assert_eq!(ask("labels", sorted).await.0, 204);
+        for wrong in [
+            r#"{"folder":"","tags":["a,b"]}"#,
+            r#"{"folder":"","tags":["1","2","3","4","5","6","7","8","9","10","11"]}"#,
+        ] {
+            assert!(ask("labels", wrong).await.0.is_client_error());
+        }
+        ask("login", r#"{"on":true}"#).await;
+        assert_eq!(ask("template", r#"{"on":true}"#).await.0, 204);
+        let (_, _, body) = send(&site, "GET", "/api/vms", &auth, "").await;
+        let all: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let vm = &all["vms"][0];
+        assert_eq!(vm["folder"], "Work");
+        assert_eq!(vm["tags"], json!(["web", "db"]));
+        assert!(vm["template"] == true && vm["state"] == "stopped");
+
+        // Neither by hand, nor by agreeing to something, nor at login.
+        for (verb, body) in [("start", ""), ("agree", r#"{"agree":"x"}"#)] {
+            let (status, _, why) = ask(verb, body).await;
+            assert!(status == 409 && why.contains("template"), "{why}");
+        }
+        assert_eq!(ask("login", r#"{"on":true}"#).await.0, 409);
+        assert!(!site.app.chosen.has("u").unwrap());
+
+        ask("template", r#"{"on":false}"#).await;
+        assert_eq!(ask("start", "").await.0, 200);
+        let (status, _, why) = ask("template", r#"{"on":true}"#).await;
+        assert!(status == 409 && why.contains("Shut vm down"), "{why}");
+        ask("stop", r#"{"force":true}"#).await;
     }
 
     #[tokio::test]

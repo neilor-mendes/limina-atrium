@@ -12,6 +12,8 @@ let sites = [];
 // The name and role of the key signed in with.
 let me = { name: "", role: "viewer" };
 const picked = new Set();
+// The tags a list of VMs is narrowed to.
+const only = new Set();
 const shut = new Set();
 let find = "";
 
@@ -421,7 +423,7 @@ function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots, room });
+const over = () => ({ usage: spent.usage, span, tables, shots, room, only });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -429,7 +431,7 @@ function lookUsageOf(site) {
 }
 
 function page() {
-  if (route.kind === "all") return ["Atrium", allPage(sites, route, picked)];
+  if (route.kind === "all") return ["Atrium", allPage(sites, route, picked, only)];
   if (route.kind === "keys") {
     if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "Keys are managed with an administrator's.")];
     lookKeys();
@@ -563,7 +565,7 @@ function showMenu(site, vm, place) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots")), item("Backups", go("backups"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots")), item("Backups", go("backups"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item(vm.template ? "New VM from This…" : "Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first"), vm.template ? item("Make a VM Again", () => setTemplate(site, vm, false), "", idle ? "" : "Not now") : item("Make a Template…", () => setTemplate(site, vm, true), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first"), item("Folder and Tags…", () => openSorting(site, vm), "", site.offline ? "Not now" : "")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const [left, top] = place(menu);
   menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
@@ -597,6 +599,8 @@ const DO = {
     for (const one of $("main").querySelectorAll('[data-do="pick"]:not(:disabled)')) at.checked ? picked.add(one.dataset.vm) : picked.delete(one.dataset.vm);
     draw();
   },
+  only: (at) => (only.delete(at.dataset.tag) || only.add(at.dataset.tag), draw()),
+  "make-from": (at) => openCloning(...namedBy(at)),
   "start-picked": () => forPicked(start),
   "stop-picked": () => forPicked(stop),
   "suspend-picked": () => forPicked(suspend),
@@ -759,6 +763,44 @@ $("making-form").onsubmit = async (event) => {
   }
 };
 
+async function setTemplate(site, vm, on) {
+  const text = "It is not started any more, so that it stays as it is, and VMs are made from it. Before, take out of it what each should have of its own, as SSH host keys and passwords. It can be made a VM again.";
+  if (on && !(await ask(`Make ${vm.name} a template?`, text, "Make Template"))) return;
+  site.act(vm.id, "template", on ? "Making a template" : "Making a VM", { on });
+}
+
+// The Folder and Tags dialog: the site and the VM it is about.
+let sorted = null;
+function openSorting(site, vm) {
+  sorted = [site, vm];
+  $("sorting-title").textContent = `Folder and tags of ${vm.name}`;
+  $("sorting-error").textContent = "";
+  $("sorting-folder").value = vm.folder || "";
+  $("sorting-tags").value = (vm.tags || []).join(", ");
+  $("sorting-folders").replaceChildren(...foldersOf(site.vms).map((folder) => new Option(folder)));
+  const tags = tagsOf(sites.flatMap((s) => s.vms));
+  $("sorting-hint").textContent = `Separated by commas.${tags.length ? ` There are: ${tags.join(", ")}.` : ""}`;
+  $("sorting").showModal();
+}
+$("sorting-cancel").onclick = () => $("sorting").close();
+$("sorting-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const [site, vm] = sorted;
+  $("sorting-error").textContent = "";
+  $("sorting-go").disabled = true;
+  try {
+    await call("POST", site.path(vm.id, "labels"), { folder: $("sorting-folder").value, tags: $("sorting-tags").value.split(",") });
+    await site.refresh();
+    $("sorting").close();
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("sorting-error").textContent = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for folders and tags. Update it there.` : why(e);
+  } finally {
+    $("sorting-go").disabled = false;
+    lookTasks();
+  }
+};
+
 // The Clone dialog: the site and the VM it is about.
 let cloned = null;
 
@@ -767,10 +809,12 @@ async function openCloning(site, vm) {
   $("cloning-form").reset();
   $("cloning-error").textContent = "";
   $("cloning-go").disabled = false;
-  $("cloning-title").textContent = `Clone ${vm.name}`;
+  $("cloning-title").textContent = vm.template ? `New VM from ${vm.name}` : `Clone ${vm.name}`;
+  $("cloning-go").textContent = vm.template ? "Make VM" : "Clone";
   const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
-  let name = `${vm.name}-clone`;
-  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${vm.name}-clone-${n}`;
+  const begun = vm.template ? `${vm.name}-vm` : `${vm.name}-clone`;
+  let name = begun;
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
   $("clone-name").value = name;
   // The others are where it is to go once Atrium can send a VM there.
   $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {

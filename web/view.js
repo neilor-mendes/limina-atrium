@@ -96,6 +96,7 @@ function doing(site, vm) {
   const busy = site.busy.get(vm.id);
   if (busy) return ["busy", busy];
   const state = vm.problem ? "error" : vm.state;
+  if (vm.template && state === "stopped") return [state, "Template"];
   return [state, ...STATES[state]];
 }
 // What may be done to a VM, by what it is doing and by the key.
@@ -104,7 +105,7 @@ const canMake = (vm) => may(vm.role, "administrator");
 const canClone = (vm) => vm.id && canMake(vm) && vm.state === "stopped";
 const canSuspend = (vm) => canUse(vm) && vm.state === "running";
 const isUp = (vm) => !vm.problem && vm.state !== "stopped" && vm.state !== "suspended";
-const canStart = (vm) => canUse(vm) && !vm.problem && !isUp(vm);
+const canStart = (vm) => canUse(vm) && !vm.problem && !vm.template && !isUp(vm);
 const canStop = (vm) => canUse(vm) && (vm.state === "running" || vm.state === "paused-disk-full");
 const canForce = (vm) => canUse(vm) && isUp(vm) && vm.state !== "parked";
 const others = (vm) => (vm.more_addresses || []).filter(Boolean);
@@ -118,24 +119,38 @@ const serverPage = (site, tab = "summary") => `#server/${encodeURIComponent(site
 // Has the menu of the VM on the right button.
 const menuOf = (site, vm) => (vm.id ? { "data-menu": "", "data-vm": named(site, vm) } : {});
 
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+const foldersOf = (vms) => [...new Set(vms.map((vm) => vm.folder).filter(Boolean))].sort(byName);
+const tagsOf = (vms) => [...new Set(vms.flatMap((vm) => vm.tags || []))].sort(byName);
+const chips = (tags) => h("span", { class: "flex flex-wrap gap-1" }, tags.map((tag) => h("span", { class: "rounded-control bg-selected px-2 text-help text-ink" }, tag)));
+
 function tree(sites, route, find, shut) {
   const has = (text) => text.toLowerCase().includes(find);
+  const found = (vm) => [vm.name, vm.folder || "", ...(vm.tags || [])].some(has);
   const node = (key, indent, here, to, inside, { before, ...more } = {}) => h("div", { class: `node ${indent}`, "data-key": key, ...more }, before, h("a", { href: to, "aria-current": here && "page" }, inside));
   const out = [node("all", "pl-2", route.kind === "all", "#all/overview", [icon("all"), "All servers"])];
   for (const site of sites) {
-    const vms = site.vms.filter((vm) => has(vm.name) || has(site.name));
+    const vms = site.vms.filter((vm) => found(vm) || has(site.name));
     if (find && !vms.length && !has(site.name)) continue;
     const closed = shut.has(site.id) && !find;
     const turn = h("button", { type: "button", class: "grid h-full w-8 cursor-pointer place-items-center text-muted", "data-do": "fold", "data-site": site.id, "aria-expanded": String(!closed), "aria-label": `VMs of ${site.name}` }, icon(closed ? "right" : "down"));
     out.push(node(`s ${site.id}`, "", route.kind === "server" && route.site === site.id, serverPage(site), [icon("server", site.offline ? "text-danger" : ""), h("span", { class: "truncate" }, site.name), site.offline && h("span", { class: "ml-auto text-danger" }, "Offline")], { before: turn }));
     if (closed) continue;
-    for (const vm of vms) {
+    const one = (vm, indent) => {
       const [state, word] = doing(site, vm);
       const mark = h("span", { class: `state ml-auto ${site.offline ? "opacity-50" : ""}`, "data-state": state, title: word }, h("span", { class: "alert" }, icon("alert")), h("span", { class: "sr-only" }, word));
-      out.push(node(`v ${named(site, vm)} ${vm.name}`, "pl-11", route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [logo(vm.system), h("span", { class: "truncate", title: [vm.name, vm.system].filter(Boolean).join(" · ") }, vm.name), mark], menuOf(site, vm)));
+      out.push(node(`v ${named(site, vm)} ${vm.name}`, indent, route.kind === "vm" && route.site === site.id && route.vm === (vm.id || `~${vm.name}`), pageOf(site, vm), [logo(vm.system), h("span", { class: "truncate", title: [vm.name, vm.system].filter(Boolean).join(" · ") }, vm.name), mark], menuOf(site, vm)));
+    };
+    for (const folder of foldersOf(vms)) {
+      const inside = vms.filter((vm) => vm.folder === folder);
+      const key = `${site.id}/${folder}`;
+      const closed = shut.has(key) && !find;
+      out.push(h("button", { type: "button", class: "node cursor-pointer gap-2 pl-8 text-left", "data-key": `f ${key}`, "data-do": "fold", "data-site": key, "aria-expanded": String(!closed) }, h("span", { class: "grid w-5 shrink-0 place-items-center text-muted" }, icon(closed ? "right" : "down")), h("span", { class: "truncate" }, folder), h("span", { class: "ml-auto pr-2 text-muted" }, String(inside.length))));
+      if (!closed) for (const vm of inside) one(vm, "pl-16");
     }
+    for (const vm of vms) if (!vm.folder) one(vm, "pl-11");
   }
-  if (find && out.length === 1) out.push(h("p", { class: "hint px-2 py-3" }, "Nothing has that name."));
+  if (find && out.length === 1) out.push(h("p", { class: "hint px-2 py-3" }, "Nothing has that name, folder or tag."));
   return h("div", null, out);
 }
 
@@ -150,7 +165,7 @@ function vmTable(list, { picked, withServer } = {}) {
     const bytes = bytesOf(vm.memory);
     return row(`${key} ${vm.name}`, [
       ...(picked ? [h("input", { type: "checkbox", class: "check block", "data-do": "pick", "data-vm": key, "aria-label": `Pick ${vm.name}`, disabled: !canUse(vm), checked: picked.has(key) })] : []),
-      [h("div", { class: "flex items-center gap-2" }, logo(vm.system), link(pageOf(site, vm), vm.name)), wrong && h("p", { class: "problem max-w-md" }, wrong)],
+      [h("div", { class: "flex items-center gap-2" }, logo(vm.system), link(pageOf(site, vm), vm.name)), (vm.folder || vm.tags?.length > 0) && h("div", { class: "mt-1 flex flex-wrap items-center gap-2" }, vm.folder && h("span", { class: "text-muted" }, vm.folder), vm.tags?.length > 0 && chips(vm.tags)), wrong && h("p", { class: "problem max-w-md" }, wrong)],
       [stateOf(state, word), more && h("p", { class: "hint" }, more)],
       ...(withServer ? [link(serverPage(site), site.name)] : []),
       vm.system || "—",
@@ -162,7 +177,10 @@ function vmTable(list, { picked, withServer } = {}) {
   }));
 }
 
-function vmsTab(list, picked, withServer, newOn) {
+function vmsTab(all, picked, withServer, newOn, only) {
+  const tags = tagsOf(all.map(([, vm]) => vm));
+  const on = tags.filter((tag) => only.has(tag));
+  const list = all.filter(([, vm]) => on.every((tag) => vm.tags?.includes(tag)));
   const some = list.filter(([site, vm]) => picked.has(named(site, vm)));
   const usable = list.some(([, vm]) => canUse(vm));
   return h("section", { class: "panel" },
@@ -172,6 +190,7 @@ function vmsTab(list, picked, withServer, newOn) {
       button("Stop", "stop", "", { "data-do": "stop-picked", disabled: !some.some(([, vm]) => canStop(vm)) }),
       button("Suspend", "pause", "", { "data-do": "suspend-picked", disabled: !some.some(([, vm]) => canSuspend(vm)) }),
       h("span", { class: "hint ml-2", role: "status" }, some.length ? `${some.length} picked` : "None picked")),
+    tags.length > 0 && h("div", { class: "flex flex-wrap items-center gap-2 border-b border-line p-2", role: "group", "aria-label": "Only VMs with these tags" }, h("span", { class: "hint mr-1" }, "Tags"), tags.map((tag) => h("button", { type: "button", class: `btn ${on.includes(tag) ? "bg-selected" : ""}`, "data-key": tag, "data-do": "only", "data-tag": tag, "aria-pressed": String(on.includes(tag)) }, on.includes(tag) && icon("check"), tag))),
     list.length ? vmTable(list, { picked: usable && picked, withServer }) : h("p", { class: "p-4 text-muted" }, "There are no VMs."));
 }
 
@@ -184,10 +203,10 @@ function used(site) {
   return { cpu: of((u) => u.cpu_permille), held: of((u) => u.held_mib * 2 ** 20) };
 }
 
-function allPage(sites, route, picked) {
+function allPage(sites, route, picked, only) {
   const list = sites.flatMap((site) => site.vms.map((vm) => [site, vm]));
   const top = head({ glyph: "all", title: "All servers", state: h("span", { class: "hint" }, `${many(sites.length, "server")} · ${many(list.length, "VM")}`), tabs: [["overview", "Overview"], ["vms", "Virtual machines"]], tab: route.tab, to: (tab) => `#all/${tab}` });
-  if (route.tab === "vms") return [top, scroll("all vms", vmsTab(list, picked, true))];
+  if (route.tab === "vms") return [top, scroll("all vms", vmsTab(list, picked, true, false, only))];
   const on = sites.filter((site) => site.mac && !site.offline);
   const sum = (f) => on.reduce((total, site) => total + (f(site) || 0), 0);
   const cpus = sum((s) => s.mac.cpus);
@@ -309,7 +328,7 @@ function serverPageOf(site, route, picked, over) {
   if (!site.ready && !site.offline) return [top, loading(key)];
   const note = site.offline && offlineNote(site);
   const list = site.vms.map((vm) => [site, vm]);
-  if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && may(site.role, "administrator") && site.id))];
+  if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && may(site.role, "administrator") && site.id, over.only))];
   if (route.tab === "images") {
     const how = h("p", { class: "p-4 text-muted" }, "Atrium offers the ISOs of the folder it was started with, as in ", h("code", null, "atrium serve --images ~/Downloads"), ". A new VM can have any other ISO of that Mac by its path.");
     return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
@@ -399,6 +418,7 @@ function vmPage(site, vm, route, settings, over) {
   const busy = site.busy.has(vm.id) || Boolean(site.offline);
   const about = { "data-vm": key, disabled: busy };
   const actions = vm.id && [
+    vm.template && canClone(vm) && button("New VM from This…", "plus", "btn-primary", { "data-do": "make-from", ...about }),
     canStart(vm) && button(vm.state === "suspended" ? "Resume" : "Start", "play", "btn-primary", { "data-do": "start", ...about }),
     canStop(vm) && button("Stop", "stop", "", { "data-do": "stop", ...about }),
     !vm.problem && h("a", { class: "btn", href: pageOf(site, vm, "console") }, icon("term"), "Console"),
@@ -434,5 +454,5 @@ function vmPage(site, vm, route, settings, over) {
       h("section", { class: "panel overflow-hidden" },
         h("a", { class: "relative block h-52 bg-glass", href: pageOf(site, vm, "console"), "aria-label": `Open the console of ${vm.name}` }, isUp(vm) && !site.offline ? h("iframe", { class: "pointer-events-none h-full w-full", tabindex: "-1", "aria-hidden": "true", title: "", src: `/console?${query}&preview`, "data-key": "preview" }) : h("span", { class: "grid h-full place-items-center text-help text-chrome-muted", "data-key": "off" }, "Not running")),
         h("div", { class: "flex gap-2 border-t border-line p-2" }, open("console", "Console", "term"), open("screen", "Screen", "display"))),
-      panel("General", facts([["Server", link(serverPage(site), site.name)], ["System", vm.system], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", nets], ["Address", [vm.address, ...others(vm)].filter(Boolean).join(", ")], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
+      panel("General", facts([["Server", link(serverPage(site), site.name)], ["Folder", vm.folder], ["Tags", vm.tags?.length > 0 && chips(vm.tags)], ["System", vm.system], ["CPUs", vm.cpus && String(vm.cpus)], ["Memory", vm.memory && `Up to ${sizeOf(vm.memory)}`], ["Network", nets], ["Address", [vm.address, ...others(vm)].filter(Boolean).join(", ")], ["SSH", vm.ssh_port && `Port ${vm.ssh_port} on ${site.name}`], ["Window", settings && (settings.window ? "On the Mac" : "None")], ["TPM", settings && (settings.tpm ? "On" : "Off")], ["Location", settings?.location]]))))) ];
 }

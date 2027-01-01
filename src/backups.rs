@@ -572,7 +572,6 @@ mod tests {
     use crate::keys::Keys;
     use crate::limina::State as Vm;
     use crate::limina::tests::bundle;
-    use crate::login::Chosen;
     use crate::servers::{Secrets, Servers};
     use crate::tasks::Tasks;
 
@@ -586,8 +585,6 @@ mod tests {
             Keys::at(dir.join("keys.toml")),
             Servers::at(dir.join("servers.toml"), Secrets::Memory),
             Tasks::open(&dir.join("atrium.db")).unwrap(),
-            Chosen::at(dir.join("login.toml")),
-            Backups::at(dir.join("backups.toml")),
             "mac".into(),
         );
         let folder = dir.join("elsewhere");

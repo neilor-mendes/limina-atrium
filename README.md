@@ -132,6 +132,8 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
+| `POST /api/vms/{id}/labels` | body `{"folder": "Work", "tags": ["web"]}`; an empty folder is none |
+| `POST /api/vms/{id}/template` | body `{"on": true}` makes it a template, which is not started |
 | `GET /api/vms/{id}/backups` | its schedule, its backups, newest first, and what one being made is at |
 | `POST /api/vms/{id}/backups/schedule` | body `{"weekday": 6, "hour": 2, "minute": 0, "keep": 7, "folder": "/Volumes/Backup", "shut_down": true}`; 0 is Sunday, and without `weekday` it is every day |
 | `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
@@ -229,6 +231,19 @@ lets a clone start as it does any VM made on the Mac, so one nobody has agreed t
 cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
 read-only disks, it uses where it is, and limina asks on the Mac before its first start with that. A
 clone on another server is not possible yet; the `to` of the request is for it.
+
+## Folders, tags and templates
+
+**Folder and Tags…**, in a VM's menu, sorts it: the side panel shows its folder, the search there finds
+folders and tags as well as names, and a list of VMs can be narrowed to those with a tag. No file is
+moved, and limina knows nothing of it.
+
+**Make a Template…** is for a VM that others are to be made from. Atrium does not start it, by hand or
+at login, so that it stays as it is, and **New VM from This…** clones it. What is in a template is in
+every VM made from it: take out of it first what each should have of its own, as SSH host keys and
+`/etc/machine-id`. Limina's own app still starts one, as it does not know that it is a template.
+
+Both are in `labels.toml`, beside the keys.
 
 ## Snapshots
 
@@ -384,6 +399,7 @@ not reach the guest.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
+- `src/labels.rs`: folders, tags and templates.
 - `src/space.rs`: what takes the disk space.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.

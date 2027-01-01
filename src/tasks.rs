@@ -325,6 +325,8 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "delete" => "Move to Trash",
                 "settings" => "Change settings",
                 "login" => "Change start at login",
+                "labels" => "Change folder and tags",
+                "template" => "Change template",
                 _ => return None,
             };
             (what, Some(id.to_string()))

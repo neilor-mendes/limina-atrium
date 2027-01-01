@@ -157,6 +157,27 @@
     <div class="dialog-actions"><button type="button" id="keying-done" class="btn btn-primary">Done</button></div>
   </div>
 </dialog>
+<dialog id="sorting" class="dialog max-w-md" aria-labelledby="sorting-title">
+  <h2 id="sorting-title" class="text-heading wrap-anywhere"></h2>
+  <form id="sorting-form" class="form mt-4 grid gap-4">
+    <div class="grid gap-1">
+      <label class="label" for="sorting-folder">Folder</label>
+      <input class="field" id="sorting-folder" maxlength="40" list="sorting-folders" autocomplete="off" aria-describedby="sorting-hint-folder">
+      <datalist id="sorting-folders"></datalist>
+      <p id="sorting-hint-folder" class="hint">A new name makes a folder. Empty for none. Only Atrium shows it: no file is moved.</p>
+    </div>
+    <div class="grid gap-1">
+      <label class="label" for="sorting-tags">Tags</label>
+      <input class="field" id="sorting-tags" autocomplete="off" placeholder="web, test" aria-describedby="sorting-hint">
+      <p id="sorting-hint" class="hint"></p>
+    </div>
+    <p id="sorting-error" class="problem" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="sorting-cancel" class="btn">Cancel</button>
+      <button id="sorting-go" class="btn btn-primary">Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="cloning" class="dialog max-w-md" aria-labelledby="cloning-title">
   <h2 id="cloning-title" class="text-heading wrap-anywhere"></h2>
   <form id="cloning-form" class="form mt-2 grid gap-3">

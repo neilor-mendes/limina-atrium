@@ -10,6 +10,7 @@ mod console;
 mod control;
 mod identity;
 mod keys;
+mod labels;
 mod limina;
 mod login;
 mod mac;
@@ -319,17 +320,7 @@ async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How)
         Secrets::Keychain,
     );
     let tasks = Tasks::open(&keys.path().with_file_name("atrium.db"))?;
-    let chosen = login::Chosen::at(keys.path().with_file_name("login.toml"));
-    let schedules = backups::Backups::at(keys.path().with_file_name("backups.toml"));
-    let shared = server::Shared::new(
-        control,
-        keys,
-        servers,
-        tasks,
-        chosen,
-        schedules,
-        name.clone(),
-    );
+    let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
     shared.at_login.store(login::is_on(port), Ordering::Relaxed);
     backups::keep_making(shared.clone());
     if at_login {
