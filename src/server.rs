@@ -2,19 +2,21 @@
 
 //! The HTTP side: the page, and the API it uses.
 //!
-//! Every request must be addressed to this server by a loopback name, which is what stops a web
-//! site whose name was pointed at 127.0.0.1. Everything under `/api` but signing in needs a key:
+//! It is served through one or more [`Door`]s: http on the loopback, and https on the addresses
+//! asked for. Every request must be addressed to its door by name, which is what stops a web site
+//! whose own name was pointed at 127.0.0.1. Everything under `/api` but signing in needs a key:
 //! as `Authorization: Bearer <key>` from a program, or as the cookie the page gets for one. The
 //! cookie is not the key, is out of the page's reach, and is good while its key is.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -27,10 +29,54 @@ use crate::control::{Control, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
 use crate::settings::{Change, Settings};
+use crate::tries::Tries;
 
 const COOKIE: &str = "atrium_session";
+/// Over https: a browser takes a cookie of this name only from this very host, over https.
+const SECURE_COOKIE: &str = "__Host-atrium_session";
 /// How long a browser stays signed in.
 const SESSION: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// One way in: an address, and what a browser may call it.
+#[derive(Debug, Clone)]
+pub struct Door {
+    https: bool,
+    hosts: Vec<String>,
+}
+
+impl Door {
+    /// Plain http, for this Mac only.
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            https: false,
+            hosts: ["127.0.0.1", "localhost"]
+                .map(|name| format!("{name}:{port}"))
+                .into(),
+        }
+    }
+
+    /// https on an address other machines reach; `name` is this Mac's.
+    pub fn network(at: SocketAddr, name: &str) -> Self {
+        let port = at.port();
+        Self {
+            https: true,
+            hosts: vec![
+                at.to_string(),
+                format!("{name}.local:{port}").to_lowercase(),
+            ],
+        }
+    }
+
+    fn cookie(&self, value: &str, age: Duration) -> String {
+        // Without `Secure` on the loopback: it is http there, and Safari would drop the cookie.
+        let (name, secure) = match self.https {
+            true => (SECURE_COOKIE, " Secure;"),
+            false => (COOKIE, ""),
+        };
+        let age = age.as_secs();
+        format!("{name}={value}; Path=/; HttpOnly;{secure} SameSite=Strict; Max-Age={age}")
+    }
+}
 
 struct Session {
     key: Key,
@@ -40,25 +86,25 @@ struct Session {
 pub struct Shared {
     pub control: Control,
     pub keys: Keys,
-    pub port: u16,
     /// What this Mac is called, for the page to say which one it shows.
     pub name: String,
     pub levers: Levers,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
     sessions: Mutex<HashMap<String, Session>>,
+    tries: Tries,
 }
 
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(control: Control, keys: Keys, port: u16, name: String) -> App {
+    pub fn new(control: Control, keys: Keys, name: String) -> App {
         Arc::new(Self {
             control,
             keys,
-            port,
             name,
             levers: Levers::default(),
             sessions: Mutex::default(),
+            tries: Tries::default(),
         })
     }
 
@@ -97,7 +143,13 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|c| c.trim().split_once('='))
-        .find_map(|(name, value)| (name == COOKIE).then_some(value))
+        .find_map(|(name, value)| (name == COOKIE || name == SECURE_COOKIE).then_some(value))
+}
+
+/// Who sent a request. Only a test sends one from nowhere.
+fn sender(request: &axum::http::Extensions) -> IpAddr {
+    let from = request.get::<ConnectInfo<SocketAddr>>();
+    from.map_or(Ipv4Addr::LOCALHOST.into(), |c| c.0.ip())
 }
 
 struct Failure(StatusCode, String);
@@ -105,6 +157,14 @@ struct Failure(StatusCode, String);
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl Failure {
+    fn wait(left: Duration) -> Self {
+        let seconds = left.as_secs() + 1;
+        let why = format!("Too many wrong keys. Try again in {seconds} s.");
+        Failure(StatusCode::TOO_MANY_REQUESTS, why)
     }
 }
 
@@ -125,7 +185,8 @@ impl From<Refusal> for Failure {
     }
 }
 
-pub fn router(app: App) -> Router {
+pub fn router(app: App, door: Door) -> Router {
+    let door = Arc::new(door);
     let guarded = Router::new()
         .route("/api/vms", get(vms))
         .route("/api/vms/{id}/start", post(start))
@@ -162,7 +223,8 @@ pub fn router(app: App) -> Router {
         .route("/api/session", post(sign_in).delete(sign_out))
         .merge(guarded)
         .layer(DefaultBodyLimit::max(4 << 10))
-        .layer(middleware::from_fn_with_state(app.clone(), addressed_here))
+        .layer(middleware::from_fn_with_state(door.clone(), addressed_here))
+        .layer(Extension(door))
         .with_state(app)
 }
 
@@ -186,9 +248,9 @@ async fn console_page() -> impl IntoResponse {
 
 /// Refuse a request meant for another name, or sent by another site's page, and say on every
 /// answer what a browser may do with it.
-async fn addressed_here(State(app): State<App>, request: Request, next: Next) -> Response {
+async fn addressed_here(State(door): State<Arc<Door>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let mut response = if let Err(why) = is_ours(headers, request.method(), app.port) {
+    let mut response = if let Err(why) = is_ours(headers, request.method(), &door) {
         Failure(StatusCode::FORBIDDEN, why.into()).into_response()
     } else {
         next.run(request).await
@@ -207,21 +269,21 @@ async fn addressed_here(State(app): State<App>, request: Request, next: Next) ->
     response
 }
 
-fn is_ours(headers: &HeaderMap, method: &Method, port: u16) -> Result<(), &'static str> {
+fn is_ours(headers: &HeaderMap, method: &Method, door: &Door) -> Result<(), &'static str> {
     let text = |name| {
         headers
             .get(name)
             .map(|v: &HeaderValue| v.to_str().unwrap_or("?"))
     };
     let host = text(header::HOST).ok_or("the request names no host")?;
-    let here = ["127.0.0.1", "localhost"].map(|name| format!("{name}:{port}"));
-    if !here.iter().any(|h| h == host) {
+    if !door.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return Err("the request is addressed to another host");
     }
+    let scheme = if door.https { "https" } else { "http" };
     // A cookie goes with a request from any page on this Mac's loopback, whatever its port, so
     // SameSite does not tell those from ours. The origin does.
     match text(header::ORIGIN) {
-        Some(origin) if origin != format!("http://{host}") => {
+        Some(origin) if !origin.eq_ignore_ascii_case(&format!("{scheme}://{host}")) => {
             Err("the request comes from another site")
         }
         // Opening a WebSocket is a GET, and does more than read.
@@ -239,8 +301,19 @@ async fn need_key(
     request: Request,
     next: Next,
 ) -> Result<Response, Failure> {
+    let from = sender(request.extensions());
+    let with_key = request.headers().contains_key(header::AUTHORIZATION);
+    if with_key && let Some(left) = app.tries.wait(from, Instant::now()) {
+        return Err(Failure::wait(left));
+    }
     if app.signed_in(request.headers())? {
+        if with_key {
+            app.tries.right(from);
+        }
         return Ok(next.run(request).await);
+    }
+    if with_key {
+        app.tries.wrong(from, Instant::now());
     }
     Err(Failure(StatusCode::UNAUTHORIZED, "a key is needed".into()))
 }
@@ -250,32 +323,43 @@ struct SignIn {
     key: String,
 }
 
-async fn sign_in(State(app): State<App>, Json(body): Json<SignIn>) -> Result<Response, Failure> {
+async fn sign_in(
+    State(app): State<App>,
+    Extension(door): Extension<Arc<Door>>,
+    from: axum::http::Extensions,
+    Json(body): Json<SignIn>,
+) -> Result<Response, Failure> {
+    let from = sender(&from);
+    if let Some(left) = app.tries.wait(from, Instant::now()) {
+        return Err(Failure::wait(left));
+    }
     let Some(key) = app.keys.find(body.key.trim())? else {
+        app.tries.wrong(from, Instant::now());
         return Err(Failure(
             StatusCode::UNAUTHORIZED,
             "That is not a key of this server.".into(),
         ));
     };
+    app.tries.right(from);
     let token = keys::random_token()?;
     let now = Instant::now();
     let mut sessions = app.sessions();
     sessions.retain(|_, s| s.until > now);
     let until = now + SESSION;
     sessions.insert(keys::hash(&token), Session { key, until });
-    // Not `Secure`: the server is http on the loopback, where Safari would drop the cookie.
-    let cookie = format!(
-        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
-        SESSION.as_secs()
-    );
+    let cookie = door.cookie(&token, SESSION);
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
 }
 
-async fn sign_out(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
+async fn sign_out(
+    State(app): State<App>,
+    Extension(door): Extension<Arc<Door>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     if let Some(token) = cookie(&headers) {
         app.sessions().remove(&keys::hash(token));
     }
-    let gone = format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    let gone = door.cookie("", Duration::ZERO);
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, gone)])
 }
 
@@ -376,7 +460,7 @@ mod tests {
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
         let key = keys.create("test").unwrap();
-        let app = Shared::new(fake(dir.path()), keys, 7345, "mac".into());
+        let app = Shared::new(fake(dir.path()), keys, "mac".into());
         Site { dir, app, key }
     }
 
@@ -399,7 +483,10 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
-        let response = router(site.app.clone()).oneshot(request).await.unwrap();
+        let response = router(site.app.clone(), Door::loopback(7345))
+            .oneshot(request)
+            .await
+            .unwrap();
         let (parts, body) = response.into_parts();
         let body = body.collect().await.unwrap().to_bytes();
         let body = String::from_utf8(body.to_vec()).unwrap();
@@ -427,6 +514,7 @@ mod tests {
             ] {
                 let (status, _, _) = send(&site, method, path, headers, "{}").await;
                 assert_eq!(status, 401, "{method} {path} {headers:?}");
+                site.app.tries.right(Ipv4Addr::LOCALHOST.into());
             }
         }
         assert!(!site.dir.path().join("calls").exists());
@@ -529,5 +617,54 @@ mod tests {
         assert_eq!(status, 200, "{body}");
         assert!(body.contains(r#""cpus":2"#), "{body}");
         assert_eq!(send(&site, "POST", path, &auth, &asked).await.0, 409);
+    }
+
+    #[tokio::test]
+    async fn wrong_keys_are_slowed_down_and_a_session_is_not() {
+        let site = site();
+        let body = format!(r#"{{"key":"{}"}}"#, site.key);
+        let (_, headers, _) = send(&site, "POST", "/api/session", &[HERE], &body).await;
+        let set = headers["set-cookie"].to_str().unwrap();
+        let cookie = ("cookie", set.split(';').next().unwrap());
+        for n in 0..6 {
+            let wrong = [("authorization", "Bearer atrium_no")];
+            let (status, _, _) = send(&site, "GET", "/api/vms", &wrong, "").await;
+            assert_eq!(status, if n < 5 { 401 } else { 429 }, "try {n}");
+        }
+        let (status, _, why) = send(&site, "POST", "/api/session", &[HERE], &body).await;
+        assert_eq!(status, 429, "{why}");
+        assert_eq!(send(&site, "GET", "/api/vms", &[cookie], "").await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn the_network_door_is_https_and_has_its_own_names() {
+        let site = site();
+        let door = Door::network("192.168.1.20:7345".parse().unwrap(), "My-Mac");
+        let ask = async |host: &str, origin: &str| {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("host", host)
+                .header("origin", origin)
+                .header("content-type", "application/json")
+                .body(Body::from(format!(r#"{{"key":"{}"}}"#, site.key)))
+                .unwrap();
+            let router = router(site.app.clone(), door.clone());
+            let answer = router.oneshot(request).await.unwrap();
+            let set = answer.headers().get("set-cookie").cloned();
+            let set = set.map(|v| v.to_str().unwrap().to_string());
+            (answer.status().as_u16(), set.unwrap_or_default())
+        };
+        for host in ["192.168.1.20:7345", "my-mac.local:7345"] {
+            let (status, set) = ask(host, &format!("https://{host}")).await;
+            assert_eq!(status, 204, "{host}");
+            assert!(
+                set.starts_with("__Host-") && set.contains(" Secure;"),
+                "{set}"
+            );
+            assert_eq!(ask(host, &format!("http://{host}")).await.0, 403);
+        }
+        let other = ask("localhost:7345", "https://localhost:7345").await;
+        assert_eq!(other.0, 403);
     }
 }

@@ -25,7 +25,7 @@ const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 /// How long a start may take to be up, or to say why not.
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
-const STOP_WAIT: Duration = Duration::from_secs(3);
+const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
 /// How much of what the command printed goes into an error.
 const TAIL_LINES: usize = 12;
 

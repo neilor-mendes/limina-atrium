@@ -119,22 +119,31 @@ impl Keys {
     }
 
     fn save(&self, keys: Vec<Key>) -> Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .with_context(|| format!("creating {}", dir.display()))?;
-        // Beside it and renamed over it, so a reader never meets half a file. Private from the
-        // moment it is made: `tempfile` creates with mode 0600.
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(toml::to_string(&Contents { keys })?.as_bytes())?;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.persist(&self.path)
-            .with_context(|| format!("writing {}", self.path.display()))?;
-        Ok(())
+        save_private(&self.path, toml::to_string(&Contents { keys })?.as_bytes())
     }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Write a file only this user can read, in a folder only they can open.
+pub fn save_private(path: &Path, contents: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    // Beside it and renamed over it, so a reader never meets half a file. Private from the
+    // moment it is made: `tempfile` creates with mode 0600.
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(contents)?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.persist(path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]

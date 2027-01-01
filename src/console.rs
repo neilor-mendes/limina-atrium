@@ -426,6 +426,7 @@ mod tests {
         dir: tempfile::TempDir,
         app: Arc<Shared>,
         key: String,
+        port: u16,
     }
 
     async fn site() -> Site {
@@ -435,10 +436,15 @@ mod tests {
         let key = keys.create("test").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = Shared::new(fake(dir.path()), keys, port, "mac".into());
-        let router = crate::server::router(app.clone());
+        let app = Shared::new(fake(dir.path()), keys, "mac".into());
+        let router = crate::server::router(app.clone(), crate::server::Door::loopback(port));
         tokio::spawn(async move { axum::serve(listener, router).await });
-        Site { dir, app, key }
+        Site {
+            dir,
+            app,
+            key,
+            port,
+        }
     }
 
     impl Site {
@@ -447,7 +453,7 @@ mod tests {
         }
 
         async fn open(&self, headers: &[(&'static str, String)]) -> tungstenite::Result<Client> {
-            let url = format!("ws://127.0.0.1:{}/api/vms/u/console", self.app.port);
+            let url = format!("ws://127.0.0.1:{}/api/vms/u/console", self.port);
             let mut request = url.into_client_request()?;
             for (name, value) in headers {
                 request.headers_mut().insert(*name, value.parse().unwrap());

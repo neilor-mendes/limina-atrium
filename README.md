@@ -31,10 +31,30 @@ you alone. A browser swaps the key for a cookie that lasts 12 hours, or until At
 
 What this does and does not protect:
 
-- The server listens on 127.0.0.1 only, and there is no option to change that: it speaks plain
-  HTTP, so on a network the key could be read. That waits for TLS.
+- Unless told to serve a network (below), the server is reached from this Mac only.
+- After five wrong keys, whoever sends them has to wait between tries, up to a minute.
 - Another user of this Mac, or a web page open in your browser, cannot use it without a key.
 - A program running as you can: it can already run `limina` itself.
+
+## From other machines
+
+```sh
+atrium serve --listen 192.168.1.20    # this Mac's address on the network; can be repeated
+atrium fingerprint                    # the certificate's, to compare
+```
+
+Then open `https://192.168.1.20:7345`. On the network everything is encrypted, with a certificate
+Atrium makes for itself the first time and keeps in `identity.pem` beside the keys. A browser does
+not know it, so it warns once: look at the certificate there, compare its SHA-256 fingerprint with
+the one `atrium serve` printed, and go on only if they are the same. This Mac keeps using
+<http://localhost:7345>.
+
+An address a router hands out can change, and Atrium then has to be started again with the new one;
+most routers can reserve one. macOS may ask whether Atrium may accept connections.
+
+**From outside your network, use a VPN** such as Tailscale or WireGuard, and give `--listen` this
+Mac's address on it. Don't forward a port on the router to Atrium: whoever gets hold of a key, or
+of a fault in Atrium, would have your VMs, and a root shell in them through the console.
 
 ## API
 
@@ -100,7 +120,8 @@ live and whether typing is on.
 - `src/control.rs`: starts and stops through the `limina` command, so limina's checks apply.
 - `src/settings.rs`: changes `vm.toml` and the disk images, by the rules of limina's own Settings
   window, since its command has no verb for that.
-- `src/keys.rs`, `src/server.rs`: the keys, and the HTTP side.
+- `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
+  ones, the certificate, and the HTTP side.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
 - `web/`: the page, plain files built into the program. The terminal is
   [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
@@ -109,7 +130,7 @@ live and whether typing is on.
 
 ## Next
 
-1. TLS, then several servers in one page.
+1. Several servers in one page.
 2. A trial of the VM's screen in the browser, measured before it is built on.
 
 ## License

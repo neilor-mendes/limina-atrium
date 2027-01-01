@@ -4,18 +4,23 @@
 
 mod console;
 mod control;
+mod identity;
 mod keys;
 mod limina;
 mod server;
 mod settings;
+mod tries;
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use identity::Identity;
 use keys::Keys;
+use server::Door;
 
 #[derive(Parser)]
 #[command(
@@ -30,13 +35,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the UI and its API, to this Mac only.
+    /// Serve the UI and its API: to this Mac, and with --listen to others.
     Serve {
         /// Make a key first, and print it. It is shown this once.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "default")]
         create_key: Option<String>,
         #[arg(long, default_value_t = 7345)]
         port: u16,
+        /// Also serve other machines, encrypted, on this address of this Mac. Can be repeated, as
+        /// for a local network's address and a VPN's.
+        #[arg(long, value_name = "ADDRESS")]
+        listen: Vec<IpAddr>,
         /// The limina command to use, instead of the one in /Applications/Limina.app.
         #[arg(long, value_name = "PATH", env = "ATRIUM_LIMINA")]
         limina: Option<PathBuf>,
@@ -44,6 +53,8 @@ enum Command {
     /// The keys that open the server. A change counts at once, also for one that is running.
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Print the fingerprint of this Mac's certificate, to compare with what a browser shows.
+    Fingerprint,
 }
 
 #[derive(Subcommand)]
@@ -72,10 +83,50 @@ fn main() -> Result<()> {
         Command::Serve {
             create_key,
             port,
+            listen,
             limina,
-        } => serve(keys, create_key, port, limina)?,
+        } => serve(keys, create_key, port, listen, limina)?,
+        Command::Fingerprint => println!("{}", identity(&keys)?.fingerprint()),
     }
     Ok(())
+}
+
+fn identity(keys: &Keys) -> Result<Identity> {
+    Identity::at(&identity::path(keys.path()), &mac_name())
+}
+
+/// Listen on `ip`, which has to be one particular address: each is known to browsers by name.
+fn listen_on(ip: IpAddr, port: u16) -> Result<TcpListener> {
+    let own: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .iter()
+        .filter(|i| !i.is_loopback() && !i.is_link_local())
+        .map(|i| format!("{} ({})", i.ip(), i.name))
+        .collect();
+    let own = own.join(", ");
+    anyhow::ensure!(
+        !ip.is_loopback(),
+        "{ip} is this Mac itself, which is always served: --listen is for one of {own}"
+    );
+    anyhow::ensure!(
+        !ip.is_unspecified(),
+        "{ip} is every address at once: name the ones to serve, of {own}"
+    );
+    TcpListener::bind((ip, port))
+        .with_context(|| format!("listening on {ip} port {port}; this Mac's addresses are {own}"))
+}
+
+/// An address the whole internet may reach, as far as the number says.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            // 100.64/10 is a carrier's or a VPN's own.
+            !(v4.is_private() || v4.is_link_local() || (a == 100 && b & 0xc0 == 64))
+        }
+        // A home network's machines have such addresses too, behind its firewall.
+        IpAddr::V6(_) => false,
+    }
 }
 
 #[tokio::main]
@@ -83,6 +134,7 @@ async fn serve(
     keys: Keys,
     create_key: Option<String>,
     port: u16,
+    listen: Vec<IpAddr>,
     limina: Option<PathBuf>,
 ) -> Result<()> {
     let limina = control::find_limina(limina)?;
@@ -95,6 +147,15 @@ async fn serve(
         .await
         .with_context(|| format!("listening on port {port}"))?;
     let port = listener.local_addr()?.port();
+    let mut doors = Vec::new();
+    for ip in listen {
+        doors.push((SocketAddr::new(ip, port), listen_on(ip, port)?));
+    }
+    let identity = if doors.is_empty() {
+        None
+    } else {
+        Some(identity(&keys)?)
+    };
     if let Some(name) = create_key {
         println!(
             "Key {name:?}, shown this once:\n\n  {}\n",
@@ -103,10 +164,42 @@ async fn serve(
     }
     println!("Atrium is at http://localhost:{port}");
     let control = control::Control::new(limina, None);
-    let shared = server::Shared::new(control, keys, port, mac_name());
-    axum::serve(listener, server::router(shared))
-        .with_graceful_shutdown(asked_to_end())
-        .await?;
+    let name = mac_name();
+    let shared = server::Shared::new(control, keys, name.clone());
+    let end = axum_server::Handle::new();
+    if let Some(identity) = identity {
+        let config = axum_server::tls_rustls::RustlsConfig::from_config(identity.server_config()?);
+        for (at, listener) in doors {
+            println!("For other machines: https://{at}");
+            if is_public(at.ip()) {
+                println!("  Warning: this may be open to the whole internet. A VPN is safer.");
+            }
+            listener.set_nonblocking(true)?;
+            let router = server::router(shared.clone(), Door::network(at, &name));
+            let server = axum_server::from_tcp_rustls(listener, config.clone())?
+                .first_request_timeout(Duration::from_secs(10))
+                .handle(end.clone())
+                .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+            tokio::spawn(async move {
+                if let Err(e) = server.await {
+                    eprintln!("no longer serving {at}: {e}");
+                }
+            });
+        }
+        println!(
+            "Its certificate is its own, so a browser warns about it once. Compare the SHA-256\n\
+             fingerprint there with this one:\n\n  {}\n",
+            identity.fingerprint()
+        );
+    }
+    let router = server::router(shared, Door::loopback(port));
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(asked_to_end())
+    .await?;
+    end.shutdown();
     Ok(())
 }
 
@@ -130,5 +223,29 @@ fn mac_name() -> String {
         "" => "this Mac".into(),
         _ if failed => "this Mac".into(),
         name => name.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_particular_address_is_listened_on() {
+        for ip in ["127.0.0.1", "::1", "0.0.0.0", "::", "192.0.2.1"] {
+            assert!(listen_on(ip.parse().unwrap(), 0).is_err(), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_vpns_address_is_not_public() {
+        for (ip, public) in [
+            ("192.168.1.20", false),
+            ("100.101.102.103", false),
+            ("100.1.2.3", true),
+            ("8.8.8.8", true),
+        ] {
+            assert_eq!(is_public(ip.parse().unwrap()), public, "{ip}");
+        }
     }
 }

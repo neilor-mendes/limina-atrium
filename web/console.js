@@ -35,7 +35,7 @@ function say(status) {
 }
 
 function connect() {
-  socket = new WebSocket(`ws://${location.host}/api/vms/${encodeURIComponent(id)}/console`);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/vms/${encodeURIComponent(id)}/console`);
   socket.binaryType = "arraybuffer";
   socket.onmessage = ({ data }) => (typeof data === "string" ? say(JSON.parse(data)) : term.write(new Uint8Array(data)));
   socket.onclose = async () => {
