@@ -1218,7 +1218,11 @@ pub fn whole_mib(text: &str) -> Result<u64> {
         .with_context(bad)
 }
 
-/// As limina reads it: a bare number is MiB.
+/// The least memory a VM is given here, in MiB. With a few MiB not even the firmware runs.
+const LEAST_MEMORY: u64 = 256;
+
+/// As limina reads it: a bare number is MiB. So a "4" that was meant as gigabytes is refused, for
+/// being too little.
 fn memory_mib(text: &str) -> Result<u64> {
     let bad = || format!("{:?} is not a size. Use \"8G\" or \"512M\".", text.trim());
     let (number, unit) = number_and_unit(text).with_context(bad)?;
@@ -1227,7 +1231,13 @@ fn memory_mib(text: &str) -> Result<u64> {
         "m" | "" => Some(number),
         _ => None,
     };
-    mib.filter(|m| *m > 0 && *m <= 1 << 30).with_context(bad)
+    let mib = mib.filter(|m| *m <= 1 << 30).with_context(bad)?;
+    ensure!(
+        mib >= LEAST_MEMORY,
+        "{mib} MB of memory is too little for a VM to start. Use {LEAST_MEMORY}M or more, and a G \
+         for gigabytes, as in \"4G\"."
+    );
+    Ok(mib)
 }
 
 /// The unit as its first letter, small; `GB` and `GiB` are `g`.
@@ -1403,6 +1413,8 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             r#"{"cpus":0}"#,
             r#"{"memory":"lots"}"#,
             r#"{"memory":"0"}"#,
+            r#"{"memory":"4"}"#,
+            r#"{"memory":"128M"}"#,
             r#"{"memory":"99999999999999999999G"}"#,
             r#"{"ssh_port":80}"#,
             r#"{"name":"a\nb"}"#,
