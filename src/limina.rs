@@ -95,7 +95,7 @@ struct Told {
     parked: bool,
     stopping: bool,
     disk_full: bool,
-    window: bool,
+    display: bool,
     ssh_port: Option<u16>,
     address: Option<String>,
     usage: Option<Usage>,
@@ -154,7 +154,7 @@ pub fn read(path: &Path) -> Vm {
         id: None,
         name: folder.into_owned(),
         state,
-        screen: told.window,
+        screen: told.display,
         cpus: None,
         memory: None,
         ssh_port: told.ssh_port,
@@ -266,7 +266,8 @@ impl Told {
         };
         let value = value.trim();
         match key {
-            "window" => self.window = value == "yes",
+            // A limina from before `display` shows only what is in a window.
+            "window" | "display" => self.display |= value == "yes",
             "parked" => self.parked = value == "yes",
             "stopping" => self.stopping = value == "yes",
             "disk-full" => self.disk_full = value == "yes",
@@ -291,6 +292,21 @@ impl Told {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_vm_has_a_screen_in_a_window_or_when_limina_says_it_has_a_display() {
+        for (answer, screen) in [
+            (&["window yes"][..], true),
+            (&["window no"], false),
+            (&["window yes", "display yes"], true),
+            (&["window no", "display yes"], true),
+            (&["window no", "display no"], false),
+        ] {
+            let mut told = Told::default();
+            answer.iter().for_each(|line| told.apply(line));
+            assert_eq!(told.display, screen, "{answer:?}");
+        }
+    }
 
     /// A bundle named `folder` in `library`, with a definition limina would write.
     pub(crate) fn bundle(library: &Path, folder: &str, uuid: &str) -> PathBuf {

@@ -100,7 +100,7 @@ A change names the `revision` it was made to, and is refused with 409 if the VM'
 another by then:
 
 ```json
-{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0, "serial_console": "both"}
+{"revision": "…", "do": "set", "name": "Box", "cpus": 4, "memory": "8G", "ssh_port": 0, "serial_console": "both", "window": false, "screen": true}
 {"revision": "…", "do": "grow-disk", "index": 0, "size": "64G"}
 {"revision": "…", "do": "new-disk", "size": "32G"}
 {"revision": "…", "do": "attach-disk", "path": "/Users/me/data.raw"}
@@ -147,9 +147,9 @@ the Trash on the Mac. Disk images elsewhere are not touched.
   guest.
 - Detaching leaves the image where it is. The first disk stays attached.
 - **Window** decides whether a start opens one on the Mac. Without it the VM runs in the background,
-  with no display at all: it is reached by its serial console or SSH. limina needs such a VM to have
-  its firmware named, so Atrium keeps a copy of limina's in the VM's folder (`atrium-efi.fd`) and
-  brings it up to date at each start.
+  reached by its serial console or SSH, and by its **Screen** if that is on. limina needs such a VM
+  to have its firmware named, so Atrium keeps a copy of limina's in the VM's folder
+  (`atrium-efi.fd`) and brings it up to date at each start.
 - Comments in `vm.toml`, and settings Atrium does not know, are kept.
 
 ## Serial console
@@ -171,9 +171,10 @@ live and whether typing is on.
 
 ## Screen (a trial)
 
-**Screen**, beside a running VM that has a window on the Mac, shows what is in that window and, when
-you allow it, takes your keyboard and mouse. A VM without a window has no display, so there is
-nothing to show: use its console.
+**Screen**, beside a running VM, shows its main display and, when you allow it, takes your keyboard
+and mouse. A VM without a window has a display only with **Screen** on in its Settings, and with a
+limina that knows `offscreen` under `[display]`: limina's own releases do not yet, and start such a
+VM without one.
 
 It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
 at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
@@ -222,9 +223,8 @@ and then build Atrium, which carries the file inside it.
 
 ## Next
 
-1. The screen of a VM without a window, which needs limina to give such a VM a display.
-2. Video instead of pictures, for slow connections and for what moves, which needs limina to hand
-   out its encoder's frames as they come.
+- Video instead of pictures, for slow connections and for what moves, which needs limina to hand
+  out its encoder's frames as they come.
 
 ## License
 

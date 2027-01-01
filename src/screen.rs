@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::console::{Gone, Typing, allow, find, pause, send, signed_in};
-use crate::limina;
+use crate::limina::{self, Vm};
 use crate::server::Shared;
 
 const LEVER: &str = "input-inject";
@@ -36,6 +36,8 @@ const BUSY: Duration = Duration::from_millis(25);
 const IDLE: Duration = Duration::from_millis(200);
 /// How long after the last change or input it counts as idle.
 const LINGER: Duration = Duration::from_secs(2);
+/// How long a screen that was there may be gone, as it is for a moment when the guest changes its mode.
+const GAP: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Status {
@@ -170,7 +172,7 @@ async fn run(
         let (name, mut note) = match find(app, id).await {
             Ok(vm) => match vm.pid {
                 Some(pid) => {
-                    let why = watch(ws, app, headers, pid, &vm.name, dir.path()).await?;
+                    let why = watch(ws, app, headers, pid, &vm, dir.path()).await?;
                     (vm.name, Some(why))
                 }
                 None => (vm.name, None),
@@ -178,7 +180,7 @@ async fn run(
             Err(why) => (String::new(), Some(why)),
         };
         if let Some(n) = note.as_mut().filter(|n| n.contains("no window")) {
-            *n = "This VM runs without a window, and so has no screen.".into();
+            *n = "This VM runs without a window or a screen. Screen in its Settings gives it one from its next start, if the Limina there knows how.".into();
         }
         let status = Status {
             name,
@@ -200,7 +202,7 @@ async fn watch(
     app: &Arc<Shared>,
     headers: &HeaderMap,
     pid: i32,
-    name: &str,
+    vm: &Vm,
     dir: &Path,
 ) -> Result<String, Gone> {
     let take = |seen: String, wait: Duration| -> JoinHandle<Result<Option<Picture>>> {
@@ -211,7 +213,7 @@ async fn watch(
         })
     };
     let mut status = Status {
-        name: name.into(),
+        name: vm.name.clone(),
         live: true,
         control: false,
         note: None,
@@ -220,6 +222,7 @@ async fn watch(
     let mut seen = String::new();
     let mut active = Instant::now();
     let mut started = false;
+    let mut there = Instant::now();
     // One look at a time, and none while the page is still drawing.
     let mut shot = Some(take(seen.clone(), Duration::ZERO));
     let mut signed = tokio::time::interval(LOOK);
@@ -228,7 +231,11 @@ async fn watch(
         tokio::select! {
             taken = async { shot.as_mut().expect("guarded").await }, if shot.is_some() => {
                 shot = None;
-                match taken.map_err(anyhow::Error::from).flatten() {
+                let taken = taken.map_err(anyhow::Error::from).flatten();
+                if taken.is_ok() {
+                    there = Instant::now();
+                }
+                match taken {
                     Ok(Some(picture)) => {
                         if !started {
                             started = true;
@@ -241,6 +248,10 @@ async fn watch(
                     Ok(None) => {
                         let wait = if active.elapsed() < LINGER { BUSY } else { IDLE };
                         shot = Some(take(seen.clone(), wait));
+                    }
+                    // What holds the keyboard and mouse goes on holding them meanwhile.
+                    Err(_) if started && there.elapsed() < GAP && up(app, vm, pid).await => {
+                        shot = Some(take(seen.clone(), IDLE));
                     }
                     Err(e) => return Ok(format!("{e:#}")),
                 }
@@ -293,6 +304,12 @@ async fn watch(
             _ = signed.tick() => signed_in(app, headers)?,
         }
     }
+}
+
+/// Whether that run of the VM goes on.
+async fn up(app: &Arc<Shared>, vm: &Vm, pid: i32) -> bool {
+    let Some(id) = &vm.id else { return false };
+    find(app, id).await.is_ok_and(|now| now.pid == Some(pid))
 }
 
 async fn say(ws: &mut WebSocket, status: &Status) -> Result<(), Gone> {

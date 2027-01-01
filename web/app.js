@@ -287,12 +287,19 @@ function take(answer, fields) {
     $("set-ssh").value = answer.ssh_port ?? "";
     $("set-serial").value = answer.serial_console;
     $("set-window").checked = answer.window;
+    $("set-screen").checked = answer.screen;
+    windowless();
     $("saved").textContent = "";
   }
   for (const at of document.querySelectorAll(".ssh")) at.hidden = answer.ssh_port === null;
   $("disks").replaceChildren(...answer.disks.map(diskRow));
   $("cdroms").replaceChildren(...answer.cdroms.map(cdromRow));
   allow();
+}
+
+// A window has a screen of its own.
+function windowless() {
+  for (const at of document.querySelectorAll(".windowless")) at.hidden = $("set-window").checked;
 }
 
 // Enable what the VM's state lets change.
@@ -383,7 +390,7 @@ async function change(what) {
 function typed() {
   const what = { name: $("set-name").value };
   if (shown.ssh_port !== null) what.ssh_port = Number($("set-ssh").value);
-  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value, window: $("set-window").checked });
+  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value, window: $("set-window").checked, screen: $("set-screen").checked });
   return what;
 }
 
@@ -391,6 +398,7 @@ const unsaved = () => shown.open !== "nothing" && Object.entries(typed()).some((
 
 // Disks change at once and these do not, so say so, and do not drop them in silence.
 $("general").oninput = () => {
+  windowless();
   $("saved").textContent = unsaved() ? "Not saved yet" : "";
 };
 

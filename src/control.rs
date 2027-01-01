@@ -226,9 +226,10 @@ impl Control {
             name: None,
             cpus: Some(cpus),
             memory: Some(memory),
-            // With no display, the serial line is all there is to see.
+            // The installer on the serial line too, for a limina that gives it no screen.
             serial_console: (!window).then_some(SerialConsole::Only),
             window: Some(window),
+            screen: Some(!window),
             ssh_port: None,
         };
         let cdrom = cdrom.map(|path| Change::AttachCdrom { path });

@@ -80,8 +80,8 @@
     <select id="new-installer" class="field sm:w-auto sm:justify-self-start"></select>
     <label for="new-path" class="new-path font-medium">ISO on that Mac</label>
     <div class="new-path grid gap-1"><input id="new-path" class="field" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path"> <span id="new-hint-path" class="hint">Limina asks on that Mac before the VM first starts with it.</span></div>
-    <label for="new-window" class="font-medium">Window</label>
-    <div class="flex items-start gap-3"><input id="new-window" class="check mt-0.5" type="checkbox" aria-describedby="new-hint-window"> <span id="new-hint-window" class="hint">Open a window on the Mac when the VM starts. Without one you install through the serial console, which Debian's installer can do and a graphical one cannot.</span></div>
+    <label for="new-window" class="self-start font-medium">Window</label>
+    <div class="flex items-start gap-3"><input id="new-window" class="check mt-0.5" type="checkbox" aria-describedby="new-hint-window"> <span id="new-hint-window" class="hint">Open a window on the Mac when the VM starts. Without one you install from here, through its Screen or Console.</span></div>
     <p id="making-error" class="problem sm:col-start-2" role="alert"></p>
     <div class="mt-2 flex gap-2 sm:col-start-2"><button id="making-go" class="btn btn-primary">Create</button><button type="button" id="making-cancel" class="btn">Cancel</button></div>
   </form>
@@ -114,8 +114,10 @@
       <option value="both">Display and serial</option>
       <option value="only">Serial only</option>
     </select>
-    <label for="set-window" class="font-medium">Window</label>
-    <div class="flex items-start gap-3"><input id="set-window" class="check mt-0.5" type="checkbox" aria-describedby="hint-window"> <span id="hint-window" class="hint">Open a window on the Mac when the VM starts. Without one it runs in the background, reached by its console or SSH.</span></div>
+    <label for="set-window" class="self-start font-medium">Window</label>
+    <div class="flex items-start gap-3"><input id="set-window" class="check mt-0.5" type="checkbox" aria-describedby="hint-window"> <span id="hint-window" class="hint">Open a window on the Mac when the VM starts. Without one it runs in the background.</span></div>
+    <label for="set-screen" class="windowless self-start font-medium">Screen</label>
+    <div class="windowless flex items-start gap-3"><input id="set-screen" class="check mt-0.5" type="checkbox" aria-describedby="hint-screen"> <span id="hint-screen" class="hint">Give it a screen all the same, to see and use from here. Without one it is reached by its console or SSH.</span></div>
     <label for="set-ssh" class="ssh font-medium">SSH port</label>
     <div class="ssh flex flex-wrap items-center gap-x-3 gap-y-1"><input id="set-ssh" class="field w-28" type="number" min="0" max="65535" required aria-describedby="hint-ssh"> <span id="hint-ssh" class="hint">0 picks a free one</span></div>
     <div class="mt-1 flex items-center gap-3 sm:col-start-2"><button id="save" class="btn btn-primary">Save</button><span id="saved" class="hint" role="status"></span></div>

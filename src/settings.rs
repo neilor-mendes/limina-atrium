@@ -52,6 +52,9 @@ struct Definition {
 #[derive(Default, Deserialize)]
 struct Display {
     window: Option<bool>,
+    /// A display though there is no window.
+    #[serde(default)]
+    offscreen: bool,
 }
 
 impl Display {
@@ -158,6 +161,8 @@ pub struct Settings {
     pub serial_console: SerialConsole,
     /// Whether starting it opens a window on the Mac.
     pub window: bool,
+    /// Whether it has a screen though it has no window.
+    pub screen: bool,
     /// 0 is any free port. `None` without a network that has one.
     pub ssh_port: Option<u16>,
     pub disks: Vec<DiskView>,
@@ -202,6 +207,7 @@ pub enum Change {
         memory: Option<String>,
         serial_console: Option<SerialConsole>,
         window: Option<bool>,
+        screen: Option<bool>,
         ssh_port: Option<u16>,
     },
     GrowDisk {
@@ -237,6 +243,7 @@ impl Change {
                 memory: None,
                 serial_console: None,
                 window: None,
+                screen: None,
                 ..
             }
         )
@@ -268,6 +275,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         cpus: def.hardware.cpus,
         serial_console: def.hardware.serial_console.now(),
         window: def.display.window(),
+        screen: def.display.offscreen,
         memory: def.hardware.memory,
         ssh_port: def
             .networks
@@ -327,6 +335,7 @@ pub fn change(
             memory,
             serial_console,
             window,
+            screen,
             ssh_port,
         } => {
             set(&mut doc, &def, name, cpus, memory, ssh_port)?;
@@ -348,6 +357,10 @@ pub fn change(
                 if !window && def.boot.firmware.is_none() {
                     copy_firmware(bundle, firmware)?;
                 }
+            }
+            if let Some(screen) = screen.filter(|s| *s != def.display.offscreen) {
+                doc.entry("display").or_insert(Item::Table(Table::new()));
+                put(section(&mut doc, "display")?, "offscreen", value(screen));
             }
         }
         Change::GrowDisk { index, size } => {
@@ -968,6 +981,21 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
     }
 
     #[test]
+    fn a_vm_without_a_window_can_have_a_screen() {
+        let vm = Vm::new();
+        assert!(!read(vm.0.path()).unwrap().screen, "limina's default");
+        vm.change(r#"{"do":"set","screen":false}"#).unwrap();
+        assert_eq!(vm.toml(), TOML, "nothing changed");
+        vm.change(r#"{"do":"set","window":false,"screen":true}"#)
+            .unwrap();
+        let now = read(vm.0.path()).unwrap();
+        assert!(now.screen && !now.window);
+        assert!(vm.toml().contains("offscreen = true"));
+        vm.change(r#"{"do":"set","screen":false}"#).unwrap();
+        assert!(!read(vm.0.path()).unwrap().screen);
+    }
+
+    #[test]
     fn a_firmware_someone_chose_stays() {
         let vm = Vm::with(&TOML.replace("[boot]", "[boot]\nfirmware = \"mine.fd\""));
         for window in [false, true] {
@@ -1029,6 +1057,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             r#"{"do":"set","cpus":2}"#,
             r#"{"do":"set","serial_console":"both"}"#,
             r#"{"do":"set","window":false}"#,
+            r#"{"do":"set","screen":true}"#,
             r#"{"do":"grow-disk","index":0,"size":"1G"}"#,
             r#"{"do":"detach-cdrom","index":0}"#,
         ] {
