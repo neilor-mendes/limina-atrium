@@ -1,3 +1,5 @@
+<img src="web/icon.svg" alt="" width="96">
+
 # Atrium
 
 A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version

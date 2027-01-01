@@ -231,6 +231,26 @@ pub fn router(app: App, door: Door) -> Router {
             get(|| asset("text/html", include_str!("../web/index.html"))),
         )
         .route(
+            "/logo.svg",
+            get(|| asset("image/svg+xml", include_str!("../web/logo.svg"))),
+        )
+        .route(
+            "/icon.svg",
+            get(|| asset("image/svg+xml", include_str!("../web/icon.svg"))),
+        )
+        .route(
+            "/favicon.svg",
+            get(|| asset("image/svg+xml", include_str!("../web/favicon.svg"))),
+        )
+        .route(
+            "/favicon.png",
+            get(|| picture(include_bytes!("../web/favicon.png"))),
+        )
+        .route(
+            "/touch-icon.png",
+            get(|| picture(include_bytes!("../web/touch-icon.png"))),
+        )
+        .route(
             "/common.js",
             get(|| asset("text/javascript", include_str!("../web/common.js"))),
         )
@@ -291,12 +311,17 @@ async fn asset(kind: &'static str, body: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, kind)], body)
 }
 
+async fn picture(png: &'static [u8]) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], png)
+}
+
 /// What a page may do. Only the main one has others in it, which are Atrium's own; `$framed` is who
 /// may have this one in theirs, and `$style` where its style sheets are from.
 macro_rules! policy {
     ($framed:literal, $style:literal) => {
         concat!(
             "default-src 'none'; script-src 'self'; connect-src 'self'; frame-src 'self'; ",
+            "img-src 'self'; ",
             "form-action 'none'; base-uri 'none'; frame-ancestors ",
             $framed,
             "; style-src ",

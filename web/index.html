@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atrium</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/touch-icon.png">
 <link rel="stylesheet" href="/app.css">
 <script src="/common.js" defer></script>
 <script src="/view.js" defer></script>
@@ -12,6 +15,7 @@
 <body>
 <main id="sign-in" class="grid min-h-dvh place-items-center p-4" hidden>
   <form id="sign-in-form" class="form card grid w-full max-w-sm gap-4 p-6">
+    <img src="/icon.svg" alt="" class="size-14">
     <h1 class="text-title">Atrium</h1>
     <div class="grid gap-1">
       <label for="key" class="label">Key</label>
@@ -32,7 +36,7 @@
 <div id="center" class="flex h-dvh flex-col overflow-hidden" hidden>
   <header class="flex h-12 shrink-0 items-center gap-2 bg-chrome px-3 text-chrome-ink">
     <button id="side-toggle" class="chrome-btn px-2 lg:hidden" data-icon="menu" aria-label="Servers and VMs" aria-controls="side" aria-expanded="false"></button>
-    <a href="#all/overview" class="mr-4 flex items-center gap-2 text-section text-chrome-ink" data-icon="all">Atrium</a>
+    <a href="#all/overview" class="mr-4 flex items-center gap-2 text-section text-chrome-ink"><img src="/logo.svg" alt="" class="size-5">Atrium</a>
     <label class="hidden h-8 w-full max-w-md items-center gap-2 rounded-control bg-chrome-field px-3 focus-within:outline-2 focus-within:outline-chrome-ink sm:flex" data-icon="search"><input id="find" type="search" class="w-full bg-transparent text-body text-chrome-ink outline-none placeholder:text-chrome-muted" placeholder="Search VMs and servers" aria-label="Search VMs and servers" autocomplete="off"></label>
     <div class="ml-auto flex items-center gap-1">
       <button id="new-vm" class="chrome-btn ring-1 ring-chrome-muted ring-inset" data-icon="plus">New VM</button>

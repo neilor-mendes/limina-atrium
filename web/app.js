@@ -107,6 +107,7 @@ class Site {
       this.busy.delete(id);
     }
     if (this.asking < 0) return;
+    lookTasks();
     draw();
     this.refresh();
   }
@@ -567,6 +568,7 @@ $("cloning-form").onsubmit = async (event) => {
   setTimeout(lookTasks, 150);
   try {
     const made = await call("POST", site.path(vm.id, "clone"), { name: $("clone-name").value, cdroms: $("clone-cdroms").checked });
+    lookTasks();
     await site.refresh();
     if (cloned !== mine) return;
     $("cloning").close();
