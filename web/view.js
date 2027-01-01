@@ -278,7 +278,7 @@ function tasksPanel(tasks, open, nameOf) {
 }
 
 function serverPageOf(site, route, picked, over) {
-  const actions = [button("New VM…", "plus", "btn-primary", { "data-do": "new", "data-site": site.id, disabled: Boolean(site.offline) }), site.server && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
+  const actions = [site.server && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
   const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
   const key = `server ${site.id} ${route.tab}`;
   if (!site.ready && !site.offline) return [top, loading(key)];
