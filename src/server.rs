@@ -28,6 +28,7 @@ use crate::console::{self, Levers};
 use crate::control::{Control, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
+use crate::screen;
 use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
 use crate::tries::Tries;
@@ -197,6 +198,7 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/console", get(open_console))
+        .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
         .route("/api/servers", get(servers::list).post(servers::add))
         .route("/api/servers/look", post(servers::look))
@@ -219,6 +221,14 @@ pub fn router(app: App, door: Door) -> Router {
         .route(
             "/style.css",
             get(|| asset("text/css", include_str!("../web/style.css"))),
+        )
+        .route(
+            "/screen",
+            get(|| asset("text/html", include_str!("../web/screen.html"))),
+        )
+        .route(
+            "/screen.js",
+            get(|| asset("text/javascript", include_str!("../web/screen.js"))),
         )
         .route("/console", get(console_page))
         .route(
@@ -440,6 +450,16 @@ async fn open_console(
 ) -> Response {
     ws.max_message_size(64 << 10)
         .on_upgrade(move |ws| console::serve(ws, app, id, headers))
+}
+
+async fn open_screen(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.max_message_size(1 << 10)
+        .on_upgrade(move |ws| screen::serve(ws, app, id, headers))
 }
 
 async fn settings(

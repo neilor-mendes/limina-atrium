@@ -165,9 +165,12 @@ class Site {
         return at;
       };
       row.querySelector(".open-settings").hidden = !vm.id;
-      const console = row.querySelector(".open-console");
-      console.hidden = !vm.id;
-      console.href = `/console?${new URLSearchParams({ vm: vm.id, ...(this.server && { server: this.server.id }) })}`;
+      const which = new URLSearchParams({ vm: vm.id, ...(this.server && { server: this.server.id }) });
+      for (const page of ["screen", "console"]) {
+        const link = row.querySelector(`.open-${page}`);
+        link.hidden = !vm.id || (page === "screen" && !vm.screen);
+        link.href = `/${page}?${which}`;
+      }
       button(".start", atRest).textContent = vm.state === "suspended" ? "Resume" : "Start";
       button(".stop", vm.state === "running" || vm.state === "paused-disk-full");
       button(".force", !atRest && vm.state !== "parked");

@@ -98,3 +98,4 @@ dialog form.inline { justify-content: flex-start; align-items: center; flex-wrap
   li { grid-template-columns: auto 1fr; }
   .actions { grid-column: 2; flex-wrap: wrap; }
 }
+#glass { display: block; max-width: 100%; max-height: calc(100dvh - 110px); background: #000; border-radius: 4px; touch-action: none; }

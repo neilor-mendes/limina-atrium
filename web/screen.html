@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen – Atrium</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/screen.js" defer></script>
+</head>
+<body class="console">
+<header>
+  <div>
+    <h1 id="name">Screen</h1>
+    <p id="status" class="quiet" role="status">Connecting…</p>
+  </div>
+  <button id="control" disabled>Use Keyboard and Mouse…</button>
+</header>
+<canvas id="glass" tabindex="0" aria-label="The VM's screen" width="0" height="0"></canvas>
+<dialog id="ask">
+  <h2>Use this VM's keyboard and mouse?</h2>
+  <p>What you type and click here goes to the guest, also while someone uses it at the Mac. While this is on, other programs you run on the Mac can do the same. It is turned off when you close this page.</p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="yes">Use Them</button>
+  </form>
+</dialog>
+</body>
+</html>

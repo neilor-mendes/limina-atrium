@@ -89,6 +89,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | make one change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
+| `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
 | `GET`, `POST /api/servers`, `DELETE /api/servers/{id}` | the servers added to this one |
 | `POST /api/servers/look` | the fingerprint an `address` shows, without sending a key |
 | `/api/servers/{id}/vms…` | as `/api/vms…`, on that server |
@@ -168,6 +169,29 @@ On the WebSocket, binary messages are the line's bytes in either direction. The 
 and `watch` ask to type and to stop; those from the server are JSON, saying whether the line is
 live and whether typing is on.
 
+## Screen (a trial)
+
+**Screen**, beside a running VM that has a window on the Mac, shows what is in that window and, when
+you allow it, takes your keyboard and mouse. A VM without a window has no display, so there is
+nothing to show: use its console.
+
+It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
+at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
+the `input-inject` lever, which other programs you run can use too while it is on). Measured with
+Debian's graphical installer at 1920×1200, in Chrome on the same Mac (an 8-core, 8 GB one):
+
+| | |
+|---|---|
+| a key press to the repainted page | 57 ms in the middle, 81 ms at most, of 24 |
+| a list scrolling all the time | 20 pictures a second, 54 Mbit/s |
+| CPU meanwhile, in percent of one core | 17 in limina, 2 in Atrium |
+| CPU while nothing changes | 5 in limina, 1 in Atrium |
+
+So it does for installers, settings and office work on a local network. It does not for video, and a
+slow connection gets few pictures. There is no sound or clipboard, only the main display is shown,
+and the pointer keeps the browser's shape. Keys the browser or macOS keeps, such as Command-W, do
+not reach the guest.
+
 ## How it is built
 
 - `src/limina.rs`: the part of limina that finds VMs and reads their state, carried over because
@@ -179,6 +203,7 @@ live and whether typing is on.
   ones, the certificate, and the HTTP side.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
+- `src/screen.rs`: the screen, a trial.
 - `web/`: the page, plain files built into the program. The terminal is
   [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
 
@@ -186,7 +211,9 @@ live and whether typing is on.
 
 ## Next
 
-1. A trial of the VM's screen in the browser, measured before it is built on.
+1. The screen of a VM without a window, which needs limina to give such a VM a display.
+2. Video instead of pictures, for slow connections and for what moves, which needs limina to hand
+   out its encoder's frames as they come.
 
 ## License
 

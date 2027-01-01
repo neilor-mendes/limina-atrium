@@ -95,6 +95,7 @@ struct Told {
     parked: bool,
     stopping: bool,
     disk_full: bool,
+    window: bool,
     ssh_port: Option<u16>,
     address: Option<String>,
     usage: Option<Usage>,
@@ -107,6 +108,8 @@ pub struct Vm {
     pub id: Option<String>,
     pub name: String,
     pub state: State,
+    /// It is up and has a display to show.
+    pub screen: bool,
     pub cpus: Option<u32>,
     pub memory: Option<String>,
     pub ssh_port: Option<u16>,
@@ -151,6 +154,7 @@ pub fn read(path: &Path) -> Vm {
         id: None,
         name: folder.into_owned(),
         state,
+        screen: told.window,
         cpus: None,
         memory: None,
         ssh_port: told.ssh_port,
@@ -262,6 +266,7 @@ impl Told {
         };
         let value = value.trim();
         match key {
+            "window" => self.window = value == "yes",
             "parked" => self.parked = value == "yes",
             "stopping" => self.stopping = value == "yes",
             "disk-full" => self.disk_full = value == "yes",

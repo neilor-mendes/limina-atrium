@@ -52,7 +52,7 @@ struct Status {
 }
 
 /// Why a console ended for good.
-struct Gone;
+pub struct Gone;
 
 /// Serve `ws` until the browser leaves or is signed out.
 pub async fn serve(mut ws: WebSocket, app: Arc<Shared>, id: String, headers: HeaderMap) {
@@ -150,7 +150,7 @@ async fn pump(
                 Some(Ok(Message::Text(what))) => {
                     status.note = None;
                     match what.as_str() {
-                        "type" if typing.is_none() => match allow(app, pid).await {
+                        "type" if typing.is_none() => match allow(app, pid, LEVER).await {
                             Ok(t) => typing = Some(t),
                             Err(e) => status.note = Some(format!("Typing stays off: {e:#}")),
                         },
@@ -169,7 +169,7 @@ async fn pump(
 }
 
 /// Wait a moment, unless the page leaves.
-async fn pause(ws: &mut WebSocket, app: &Shared, headers: &HeaderMap) -> Result<(), Gone> {
+pub async fn pause(ws: &mut WebSocket, app: &Shared, headers: &HeaderMap) -> Result<(), Gone> {
     let over = tokio::time::sleep(LOOK);
     tokio::pin!(over);
     loop {
@@ -184,7 +184,7 @@ async fn pause(ws: &mut WebSocket, app: &Shared, headers: &HeaderMap) -> Result<
 }
 
 /// A console outlives the request it was opened by, and must not outlive its key.
-fn signed_in(app: &Shared, headers: &HeaderMap) -> Result<(), Gone> {
+pub fn signed_in(app: &Shared, headers: &HeaderMap) -> Result<(), Gone> {
     match app.signed_in(headers) {
         Ok(true) => Ok(()),
         _ => Err(Gone),
@@ -196,14 +196,14 @@ async fn say(ws: &mut WebSocket, status: &Status) -> Result<(), Gone> {
     send(ws, Message::Text(text.into())).await
 }
 
-async fn send(ws: &mut WebSocket, message: Message) -> Result<(), Gone> {
+pub async fn send(ws: &mut WebSocket, message: Message) -> Result<(), Gone> {
     match timeout(STALL, ws.send(message)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(Gone),
     }
 }
 
-async fn find(app: &Arc<Shared>, id: &str) -> Result<Vm, String> {
+pub async fn find(app: &Arc<Shared>, id: &str) -> Result<Vm, String> {
     let (app, id) = (app.clone(), id.to_string());
     let found = tokio::task::spawn_blocking(move || app.control.find(&id)).await;
     match found {
@@ -256,60 +256,63 @@ fn tail(log: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The `console-input` levers consoles here are using, by supervisor.
+/// The levers pages here are using, by supervisor and name.
 #[derive(Default)]
-pub struct Levers(Mutex<HashMap<i32, Use>>);
+pub struct Levers(Mutex<HashMap<(i32, &'static str), Use>>);
 
 struct Use {
-    consoles: usize,
+    pages: usize,
     /// It was off, so it is turned off again.
     ours: bool,
 }
 
 impl Levers {
-    fn take(&self, pid: i32) -> Result<()> {
+    fn take(&self, pid: i32, lever: &'static str) -> Result<()> {
         let mut used = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(u) = used.get_mut(&pid) {
-            u.consoles += 1;
+        if let Some(u) = used.get_mut(&(pid, lever)) {
+            u.pages += 1;
             return Ok(());
         }
         let was_on = limina::debug(pid, "status")?
             .iter()
-            .any(|l| l.starts_with(&format!("lever {LEVER} on")));
+            .any(|l| l.starts_with(&format!("lever {lever} on")));
         if !was_on {
-            limina::debug(pid, &format!("lever {LEVER} on"))?;
+            limina::debug(pid, &format!("lever {lever} on"))?;
         }
         let ours = !was_on;
-        used.insert(pid, Use { consoles: 1, ours });
+        used.insert((pid, lever), Use { pages: 1, ours });
         Ok(())
     }
 
-    fn give_back(&self, pid: i32) {
+    fn give_back(&self, pid: i32, lever: &'static str) {
         let mut used = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(u) = used.get_mut(&pid) else { return };
-        u.consoles -= 1;
-        if u.consoles > 0 {
+        let Some(u) = used.get_mut(&(pid, lever)) else {
+            return;
+        };
+        u.pages -= 1;
+        if u.pages > 0 {
             return;
         }
         if u.ours {
             // A VM that is gone took its lever along.
-            let _ = limina::debug(pid, &format!("lever {LEVER} off"));
+            let _ = limina::debug(pid, &format!("lever {lever} off"));
         }
-        used.remove(&pid);
+        used.remove(&(pid, lever));
     }
 }
 
-/// A console that may type, for as long as this lives.
-struct Typing {
+/// A page that may type, for as long as this lives.
+pub struct Typing {
     app: Arc<Shared>,
     pid: i32,
+    lever: &'static str,
 }
 
-async fn allow(app: &Arc<Shared>, pid: i32) -> Result<Typing> {
+pub async fn allow(app: &Arc<Shared>, pid: i32, lever: &'static str) -> Result<Typing> {
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
-        app.levers.take(pid)?;
-        Ok(Typing { app, pid })
+        app.levers.take(pid, lever)?;
+        Ok(Typing { app, pid, lever })
     })
     .await?
 }
@@ -317,7 +320,7 @@ async fn allow(app: &Arc<Shared>, pid: i32) -> Result<Typing> {
 impl Drop for Typing {
     // Not handed to another thread: when Atrium ends, there may be none to run it.
     fn drop(&mut self) {
-        self.app.levers.give_back(self.pid);
+        self.app.levers.give_back(self.pid, self.lever);
     }
 }
 
