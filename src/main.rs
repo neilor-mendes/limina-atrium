@@ -3,6 +3,7 @@
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
 mod access;
+mod catalogue;
 mod clone;
 mod console;
 mod control;

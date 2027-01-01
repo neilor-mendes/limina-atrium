@@ -573,7 +573,8 @@ async function openMaking(site) {
   await offer();
 }
 
-const STEPS = ["Name and server", "CPU and memory", "Disk", "Installer", "Review"];
+const STEPS = ["Name and server", "CPU and memory", "Disk", "System", "Review"];
+const cloudOf = () => $("new-installer").value.match(/^cloud:(.+)/)?.[1];
 let step = 0;
 function toStep(to) {
   step = to;
@@ -586,7 +587,8 @@ function toStep(to) {
   $("making-error").textContent = "";
   if (last) {
     const installer = $("new-installer");
-    const pairs = [["Name", $("new-name").value], ["Server", making.name], ["Virtual CPUs", $("new-cpus").value], ["Memory", `Up to ${sizeOf($("new-memory").value.trim())}`], ["Disk", sizeOf($("new-size").value.trim())], ["Installer", installer.value === "path" ? $("new-path").value : installer.selectedOptions[0].text], ["Window", $("new-window").checked ? "On the Mac" : "None"]];
+    const pairs = [["Name", $("new-name").value], ["Server", making.name], ["Virtual CPUs", $("new-cpus").value], ["Memory", `Up to ${sizeOf($("new-memory").value.trim())}`], ["Disk", sizeOf($("new-size").value.trim())], [cloudOf() ? "System" : "Installer", installer.value === "path" ? $("new-path").value : installer.selectedOptions[0].text],
+      ...(cloudOf() ? [["User", $("new-user").value], ["Signs in with", [$("new-key").value.trim() && "SSH key", $("new-password").value && "Password, in the Console"].filter(Boolean).join("; ")], ["Packages", $("new-packages").value.trim() || "None"]] : [["Window", $("new-window").checked ? "On the Mac" : "None"]])];
     $("new-review").replaceChildren(...pairs.flatMap(([name, value]) => [h("dt", { class: "text-muted" }, name), h("dd", { class: "wrap-anywhere" }, value)]));
     $("making-go").focus();
   } else document.querySelector(`.step[data-step="${step}"] :is(input, select)`).focus();
@@ -598,7 +600,7 @@ async function offer() {
   const site = making;
   $("making-go").disabled = true;
   try {
-    const { mac, images } = await call("GET", `${site.base}/new`);
+    const { mac, images, systems = [] } = await call("GET", `${site.base}/new`);
     if (site !== making) return;
     // Leave the Mac half of what it has.
     $("new-cpus").value = Math.max(1, Math.min(4, Math.floor(mac.cpus / 2)));
@@ -608,7 +610,9 @@ async function offer() {
     $("new-hint-memory").textContent = mac.memory ? `of ${gb(mac.memory)} on that Mac` : "";
     $("new-hint-size").textContent = mac.free === null ? "Takes room as it fills" : `Takes room as it fills; ${gb(mac.free)} free now`;
     const choices = images.map((name) => new Option(name, `image:${name}`));
-    $("new-installer").replaceChildren(...choices, new Option("Another ISO on that Mac…", "path"), new Option("Nothing yet", "none"));
+    const group = (label, options) => h("optgroup", { label }, options);
+    $("new-installer").replaceChildren(...(systems.length ? [group("A system that is ready to use", systems.map((s) => new Option(s.name, `cloud:${s.id}`)))] : []), group("An installer", [...choices, new Option("Another ISO on that Mac…", "path")]), new Option("Nothing yet", "none"));
+    $("new-key").value = localStorage.getItem("ssh-key") || "";
     $("new-installer").onchange();
     $("making-error").textContent = "";
     $("making-go").disabled = false;
@@ -627,24 +631,36 @@ $("new-installer").onchange = () => {
   const other = $("new-installer").value === "path";
   for (const at of document.querySelectorAll(".new-path")) at.hidden = !other;
   $("new-path").required = other;
+  const cloud = Boolean(cloudOf());
+  for (const at of document.querySelectorAll(".new-cloud")) at.hidden = !cloud;
+  document.querySelector(".new-window").hidden = cloud;
+  $("new-user").required = cloud;
 };
 $("making-cancel").onclick = () => $("making").close();
+$("making").addEventListener("close", () => ($("new-password").value = ""));
 
 $("making-form").onsubmit = async (event) => {
   event.preventDefault();
   for (const at of document.querySelectorAll(`.step[data-step="${step}"] :is(input, select)`)) if (!at.reportValidity()) return;
+  if (step === 3 && cloudOf() && !$("new-key").value.trim() && !$("new-password").value) {
+    $("making-error").textContent = "Give an SSH key or a password, or nobody can sign in.";
+    return $("new-key").focus();
+  }
   if (step < STEPS.length - 1) return toStep(step + 1);
   const site = making;
   const from = $("new-installer").value;
-  const installer = from === "none" ? null : from === "path" ? { path: $("new-path").value.trim() } : { image: from.slice("image:".length) };
+  const cloud = cloudOf() && { image: cloudOf(), user: $("new-user").value, ssh_key: $("new-key").value.trim(), password: $("new-password").value, packages: $("new-packages").value };
+  const installer = cloud ? { cloud } : from === "none" ? null : from === "path" ? { path: $("new-path").value.trim() } : { image: from.slice("image:".length) };
   const vm = { name: $("new-name").value, cpus: Number($("new-cpus").value), memory: $("new-memory").value, disk: $("new-size").value, window: $("new-window").checked, installer };
   $("making-error").textContent = "";
   $("making-go").disabled = true;
   try {
     const made = await call("POST", `${site.base}/new`, vm);
+    if (cloud?.ssh_key) localStorage.setItem("ssh-key", cloud.ssh_key);
     $("making").close();
     await site.refresh();
-    location.hash = pageOf(site, made);
+    // One with a system takes a while, and Recent tasks tells how it goes.
+    location.hash = made.making ? serverPage(site, "vms") : pageOf(site, made);
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
     $("making-error").textContent = why(e);

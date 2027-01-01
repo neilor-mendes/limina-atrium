@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
+use crate::catalogue::{self, Image, Setup};
 use crate::clone;
 use crate::limina::{self, State, Vm};
 use crate::mac::Mac;
@@ -32,6 +33,10 @@ const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
 
 /// How long a start may take to be up, or to say why not.
 const START_WAIT: Duration = Duration::from_secs(20);
+/// How long limina may take to copy a new VM's disk.
+const COPY_WAIT: Duration = Duration::from_secs(900);
+/// How an image of the catalogue is had.
+type Fetch = fn(&Image, &dyn Fn(String)) -> Result<PathBuf>;
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
 /// How long a clone may take to be over before it is answered as under way.
@@ -92,6 +97,9 @@ pub struct Control {
     editing: Mutex<()>,
     /// The last clone of each VM since Atrium started.
     clones: Arc<Mutex<HashMap<String, Cloning>>>,
+    /// The VMs being made in the background, by a name made up for each.
+    making: Mutex<HashMap<String, Making>>,
+    fetch: Fetch,
 }
 
 /// A clone to make.
@@ -122,7 +130,7 @@ impl Cloning {
 }
 
 /// A VM to make, with a blank disk.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct New {
     name: String,
@@ -133,20 +141,47 @@ pub struct New {
     installer: Option<Installer>,
 }
 
+impl New {
+    /// Whether making it may take long, and so is [`Control::make`]'s to do.
+    pub fn is_long(&self) -> bool {
+        matches!(self.installer, Some(Installer::Cloud(_)))
+    }
+}
+
 /// The ISO a new VM starts from while its disk is blank.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Installer {
     /// One of the images folder's, by name.
     Image(String),
     /// Any other file on the Mac. limina asks before the VM starts with it.
     Path(PathBuf),
+    /// None: the disk has a system on it from the start.
+    Cloud(Setup),
+}
+
+/// A VM being made with a system that may have to be downloaded, or what came of it.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Making {
+    name: String,
+    /// What it is at.
+    doing: String,
+    /// The new VM's, once it is made.
+    id: Option<String>,
+    error: Option<String>,
+}
+
+impl Making {
+    fn is_over(&self) -> bool {
+        self.id.is_some() || self.error.is_some()
+    }
 }
 
 /// What there is to make a VM with.
 #[derive(Debug, Serialize)]
 pub struct Means {
     images: Vec<String>,
+    systems: &'static [Image],
     mac: Mac,
 }
 
@@ -173,6 +208,8 @@ impl Control {
             asked: Mutex::default(),
             editing: Mutex::default(),
             clones: Arc::default(),
+            making: Mutex::default(),
+            fetch: catalogue::fetch,
         }
     }
 
@@ -194,6 +231,7 @@ impl Control {
         let there = library.ancestors().find(|p| p.is_dir());
         Ok(Means {
             images: self.images()?,
+            systems: catalogue::IMAGES,
             mac: Mac::now(there.unwrap_or(&library)),
         })
     }
@@ -227,6 +265,9 @@ impl Control {
             )));
         }
         let size = settings::whole_mib(&new.disk)?;
+        if let Some(Installer::Cloud(_)) = new.installer {
+            return Err(anyhow::anyhow!("This is made in the background.").into());
+        }
         let mut command = Command::new(&self.limina);
         command
             .arg("create")
@@ -236,7 +277,7 @@ impl Control {
         // limina takes what its own command attaches as agreed to, so that is only for the folder
         // that was named for it.
         let other = match new.installer {
-            None => None,
+            None | Some(Installer::Cloud(_)) => None,
             Some(Installer::Path(path)) => Some(path),
             Some(Installer::Image(image)) => {
                 let dir = self
@@ -253,12 +294,112 @@ impl Control {
         command.arg("--").arg(name);
         let output = tempfile::tempfile().context("a file for the command's output")?;
         run_until(command, output, START_WAIT, || false)?;
-        let made = self.finish(&path, new.cpus, new.memory, new.window, other);
+        // The blank disk, and then the installer.
+        let drives = |disks: usize| {
+            let disks = (0..disks).map(|index| Drive::Disk { index, size: None });
+            other.map(|path| disks.chain([Drive::AttachCdrom { path }]).collect())
+        };
+        let made = self.finish(&path, new.cpus, new.memory, new.window, drives);
         if made.is_err() {
             let _ = std::fs::remove_dir_all(&path);
         }
         made?;
         Ok(limina::read(&path))
+    }
+
+    /// Begin to make a VM with one of the catalogue's systems, if what is asked can be. What is
+    /// answered is for [`Control::make`], which takes long, and for [`Control::making`].
+    pub fn begin_making(&self, new: &New) -> Result<String, Refusal> {
+        let Some(Installer::Cloud(setup)) = &new.installer else {
+            return Err(anyhow::anyhow!("There is no system to make it with.").into());
+        };
+        let name = new.name.trim();
+        ensure_name(name)?;
+        let image = setup.check()?;
+        let size = settings::whole_mib(&new.disk)?;
+        if size < image.least {
+            let least = image.least >> 30;
+            let why = format!("{} needs a disk of {least}G or more.", image.name);
+            return Err(anyhow::anyhow!(why).into());
+        }
+        let mut all = held(&self.making);
+        if self.library().join(format!("{name}.liminavm")).exists()
+            || all.values().any(|m| !m.is_over() && m.name == name)
+        {
+            return Err(Refusal::Conflict(format!(
+                "There is already a VM in a folder named {name}."
+            )));
+        }
+        if all.len() >= 50 {
+            all.retain(|_, m| !m.is_over());
+        }
+        let mut token = [0; 16];
+        getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let token = format!("{:032x}", u128::from_be_bytes(token));
+        let making = Making {
+            name: name.into(),
+            ..Making::default()
+        };
+        all.insert(token.clone(), making);
+        Ok(token)
+    }
+
+    pub fn make(&self, token: &str, new: New) {
+        let note = |with: &dyn Fn(&mut Making)| {
+            if let Some(making) = held(&self.making).get_mut(token) {
+                with(making);
+            }
+        };
+        let made = self.make_with(new, &|doing| note(&|m| m.doing = doing.clone()));
+        note(&|m| match &made {
+            Ok(id) => m.id = Some(id.clone()),
+            Err(e) => m.error = Some(e.to_string()),
+        });
+    }
+
+    fn make_with(&self, new: New, say: &dyn Fn(String)) -> Result<String, Refusal> {
+        let Some(Installer::Cloud(setup)) = &new.installer else {
+            return Err(anyhow::anyhow!("There is no system to make it with.").into());
+        };
+        let disk = (self.fetch)(setup.check()?, say)?;
+        say("Making the VM".into());
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let name = new.name.trim();
+        let path = self.library().join(format!("{name}.liminavm"));
+        // One made meanwhile is not this one's to remove.
+        if path.exists() {
+            return Err(Refusal::Conflict(format!(
+                "There is already a VM in a folder named {name}."
+            )));
+        }
+        let mut command = Command::new(&self.limina);
+        command.arg("create").arg("--dir").arg(self.library());
+        command.arg("--disk").arg(disk).args(["--", name]);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        let made = (|| {
+            // On another volume than the image it is a full copy.
+            run_until(command, output, COPY_WAIT, || false)?;
+            let disc = path.join("setup.iso");
+            setup.write_disc(name, &disc)?;
+            let grown = Drive::Disk {
+                index: 0,
+                size: Some(new.disk.clone()),
+            };
+            let drives = vec![grown, Drive::AttachCdrom { path: disc }];
+            self.finish(&path, new.cpus, new.memory.clone(), false, |_| Some(drives))?;
+            Ok(limina::read(&path).id.unwrap_or_default())
+        })();
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+        made
+    }
+
+    pub fn making(&self, token: &str) -> Result<Making, Refusal> {
+        held(&self.making)
+            .get(token)
+            .cloned()
+            .ok_or(Refusal::Unknown)
     }
 
     /// Give a VM just made the settings asked for, by the rules any change goes by.
@@ -268,14 +409,10 @@ impl Control {
         cpus: u8,
         memory: String,
         window: bool,
-        cdrom: Option<PathBuf>,
+        drives: impl FnOnce(usize) -> Option<Vec<Drive>>,
     ) -> Result<(), Refusal> {
         let now = settings::read(path)?;
-        // The blank disk, and then the installer.
-        let drives = cdrom.map(|path| {
-            let disks = (0..now.disks.len()).map(|index| Drive::Disk { index, size: None });
-            disks.chain([Drive::AttachCdrom { path }]).collect()
-        });
+        let drives = drives(now.disks.len());
         let change = Change {
             cpus: Some(cpus),
             memory: Some(memory),
@@ -817,6 +954,10 @@ if ($verb eq 'create') {
     open(my $t, '>', "$vm/vm.toml");
     print $t "config_version = 1\n[identity]\nuuid = \"new-$rest[-1]\"\n[hardware]\ncpus = 4\nmemory = \"4G\"\n";
     print $t "[[cdrom]]\npath = \"$cd\"\n" if $cd;
+    if (grep { $_ eq '--disk' } @rest) {
+        open(my $d, '>', "$vm/disks/root.raw"); truncate($d, 1 << 20); close $d;
+        print $t "[[disk]]\npath = \"disks/root.raw\"\n";
+    }
 } elsif ($verb eq 'start') {
     if (-e "$vm/refuse") { print STDERR "noise\nError: it cannot start\n\nCaused by:\n    no disk\n"; exit 1; }
     if (-e "$vm/asks" && !grep { $_ eq '--approve' } @rest) {
@@ -840,13 +981,22 @@ if ($verb eq 'create') {
 "#;
 
     pub(crate) fn fake(library: &Path) -> Control {
-        let limina = library.join("fake-limina");
+        for dir in ["bin", "firmware"] {
+            std::fs::create_dir_all(library.join(dir)).unwrap();
+        }
+        std::fs::write(library.join("firmware/efi.fd"), "x").unwrap();
+        let limina = library.join("bin/limina");
         std::fs::write(&limina, FAKE).unwrap();
         std::fs::set_permissions(&limina, std::fs::Permissions::from_mode(0o755)).unwrap();
         let agreed = "[machines.u]\n[machines.new-two]\n";
         std::fs::write(library.join(".approvals.toml"), agreed).unwrap();
         let mut control = Control::new(limina, Some(library.to_path_buf()), None);
         control.trash = |path| Ok(std::fs::rename(path, path.with_extension("trashed"))?);
+        control.fetch = |image, say| {
+            say("Downloading the image: 50%".into());
+            anyhow::ensure!(image.id != "fedora-45", "downloading: no network");
+            Ok(image.id.into())
+        };
         control
     }
 
@@ -909,6 +1059,45 @@ if ($verb eq 'create') {
 
     fn new(json: &str) -> New {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_vm_is_made_with_a_system_on_it() {
+        let lib = tempfile::tempdir().unwrap();
+        let control = fake(lib.path());
+        let asked = |name: &str, image: &str, disk: &str| {
+            new(&format!(
+                r#"{{"name":"{name}","cpus":2,"memory":"2G","disk":"{disk}","window":true,
+                "installer":{{"cloud":{{"image":"{image}","user":"me","password":"x"}}}}}}"#
+            ))
+        };
+        let token = control
+            .begin_making(&asked("Box", "debian-13", "8G"))
+            .unwrap();
+        assert!(!control.making(&token).unwrap().is_over());
+        let again = control.begin_making(&asked("Box", "debian-13", "8G"));
+        assert!(matches!(again, Err(Refusal::Conflict(_))));
+        control.make(&token, asked("Box", "debian-13", "8G"));
+        let made = control.making(&token).unwrap();
+        assert_eq!((made.id.as_deref(), made.error), (Some("new-Box"), None));
+        let now = control.settings("new-Box").unwrap();
+        assert!(!now.window && now.cdroms[0].path.ends_with("setup.iso"));
+        let disk = lib.path().join("Box.liminavm/disks/root.raw");
+        assert_eq!(disk.metadata().unwrap().len(), 8 << 30);
+
+        let token = control
+            .begin_making(&asked("No", "fedora-45", "8G"))
+            .unwrap();
+        control.make(&token, asked("No", "fedora-45", "8G"));
+        let why = control.making(&token).unwrap().error.unwrap();
+        assert!(why.contains("no network"), "{why}");
+        assert!(!lib.path().join("No.liminavm").exists());
+        assert!(
+            control
+                .begin_making(&asked("No", "fedora-45", "4G"))
+                .is_err()
+        );
+        assert!(control.create(asked("No", "debian-13", "8G")).is_err());
     }
 
     #[test]

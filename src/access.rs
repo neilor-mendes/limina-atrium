@@ -78,6 +78,7 @@ pub fn needed(method: &Method, path: &str) -> Role {
             ["me" | "vms" | "servers"]
             | ["tasks", _]
             | ["vms", "new"]
+            | ["vms", "new", _]
             | ["vms", "usage", _]
             | ["vms", _, "usage", _]
             | [

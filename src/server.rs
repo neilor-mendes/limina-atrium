@@ -27,7 +27,7 @@ use serde_json::json;
 
 use crate::access::{self, ROLE, Role, Who};
 use crate::console::{self, Levers};
-use crate::control::{Clone as ToClone, Cloning, Control, Means, New, Refusal};
+use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
 use crate::login::Chosen;
@@ -228,6 +228,7 @@ pub fn router(app: App, door: Door) -> Router {
     let guarded = Router::new()
         .route("/api/vms", get(vms))
         .route("/api/vms/new", get(means).post(create))
+        .route("/api/vms/new/{making}", get(making))
         .route("/api/vms/{id}/clone", get(cloning).post(clone))
         .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
@@ -543,8 +544,26 @@ async fn means(State(app): State<App>) -> Result<Json<Means>, Failure> {
     blocking(app, Control::means).await.map(Json)
 }
 
-async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Json<Vm>, Failure> {
-    blocking(app, move |c| c.create(new)).await.map(Json)
+async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Response, Failure> {
+    if !new.is_long() {
+        let vm = blocking(app, move |c| c.create(new)).await?;
+        return Ok(Json(vm).into_response());
+    }
+    let (token, new) = {
+        let begin = move |c: &Control| c.begin_making(&new).map(|token| (token, new));
+        blocking(app.clone(), begin).await?
+    };
+    let begun = Json(serde_json::json!({ "making": token }));
+    // Not one of the runtime's threads: Atrium would not end before a download does.
+    std::thread::spawn(move || app.control.make(&token, new));
+    Ok((StatusCode::ACCEPTED, begun).into_response())
+}
+
+async fn making(
+    State(app): State<App>,
+    Path(token): Path<String>,
+) -> Result<Json<Making>, Failure> {
+    blocking(app, move |c| c.making(&token)).await.map(Json)
 }
 
 async fn clone(
@@ -816,6 +835,7 @@ mod tests {
             ("GET", "/api/me", Role::Viewer),
             ("GET", "/api/vms", Role::Viewer),
             ("GET", "/api/vms/new", Role::Viewer),
+            ("GET", "/api/vms/new/x", Role::Viewer),
             ("GET", "/api/vms/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/clone", Role::Viewer),
@@ -884,6 +904,34 @@ mod tests {
             }
         }
         assert!(!site.dir.path().join("calls").exists());
+    }
+
+    #[tokio::test]
+    async fn making_a_vm_with_a_system_is_a_task_until_it_is_over() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        for (name, image, error) in [
+            ("Box", "debian-13", json!(null)),
+            ("No", "fedora-45", json!("downloading: no network")),
+        ] {
+            let asked = json!({"name": name, "cpus": 1, "memory": "1G", "disk": "8G",
+                "window": false,
+                "installer": {"cloud": {"image": image, "user": "me", "password": "x"}}});
+            let (status, _, body) =
+                send(&site, "POST", "/api/vms/new", &auth, &asked.to_string()).await;
+            assert_eq!(status, 202, "{body}");
+            let mut last = json!(null);
+            for _ in 0..200 {
+                last = tasks(&site).await.remove(0);
+                if !last["ended"].is_null() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!((&last["name"], &last["error"]), (&json!(name), &error));
+            assert!(!last["ended"].is_null() && last["doing"].is_null());
+        }
     }
 
     #[tokio::test]
