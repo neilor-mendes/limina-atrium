@@ -33,11 +33,14 @@
     <div class="server-head">
       <h2 class="server-name"></h2>
       <span class="server-address quiet"></span>
-      <button class="remove-server">Remove…</button>
+      <div class="actions">
+        <button class="remove-server">Remove…</button>
+        <button class="new-vm">New VM…</button>
+      </div>
     </div>
     <p class="banner offline" role="status" hidden></p>
     <ul class="vms"></ul>
-    <p class="empty quiet" hidden>There are no VMs on this Mac yet. Make one in Limina.</p>
+    <p class="empty quiet" hidden>There are no VMs on this Mac yet.</p>
   </section>
 </template>
 <dialog id="adding" aria-labelledby="adding-title">
@@ -58,6 +61,27 @@
       <button type="button" id="adding-cancel">Cancel</button>
       <button id="adding-go" class="primary">Continue</button>
     </div>
+  </form>
+</dialog>
+<dialog id="making" aria-labelledby="making-title">
+  <h2 id="making-title"></h2>
+  <form id="making-form" class="fields">
+    <label for="new-name">Name</label>
+    <input id="new-name" maxlength="100" required autocomplete="off">
+    <label for="new-cpus">CPUs</label>
+    <div><input id="new-cpus" class="size" type="number" min="1" max="255" required aria-describedby="new-hint-cpus"> <span id="new-hint-cpus" class="quiet"></span></div>
+    <label for="new-memory">Memory</label>
+    <div><input id="new-memory" class="size" required autocomplete="off" aria-describedby="new-hint-memory"> <span id="new-hint-memory" class="quiet"></span></div>
+    <label for="new-size">Disk</label>
+    <div><input id="new-size" class="size" required autocomplete="off" aria-describedby="new-hint-size"> <span id="new-hint-size" class="quiet"></span></div>
+    <label for="new-installer">Install from</label>
+    <select id="new-installer"></select>
+    <label for="new-path" class="new-path">ISO on that Mac</label>
+    <div class="new-path"><input id="new-path" placeholder="/Users/me/Downloads/debian.iso" autocomplete="off" spellcheck="false" aria-describedby="new-hint-path"> <span id="new-hint-path" class="quiet">Limina asks on that Mac before the VM first starts with it.</span></div>
+    <label for="new-window">Window</label>
+    <div><input id="new-window" type="checkbox" aria-describedby="new-hint-window"> <span id="new-hint-window" class="quiet">Open a window on the Mac when the VM starts. Without one you install through the serial console, which Debian's installer can do and a graphical one cannot.</span></div>
+    <p id="making-error" class="error save" role="alert"></p>
+    <div class="save"><button id="making-go" class="primary">Create</button> <button type="button" id="making-cancel">Cancel</button></div>
   </form>
 </dialog>
 <dialog id="ask">
@@ -116,6 +140,13 @@
       <label for="attach-cdrom-path">ISO image on the Mac</label>
       <input id="attach-cdrom-path" class="path" placeholder="/Users/me/Downloads/debian.iso" required autocomplete="off" spellcheck="false">
       <button>Attach</button>
+    </form>
+  </section>
+  <section>
+    <h3>Delete this VM</h3>
+    <form id="delete-vm" class="inline">
+      <button class="danger">Move to Trash…</button>
+      <span class="quiet">With the disks in its folder. It can be put back from the Trash on the Mac.</span>
     </form>
   </section>
   <p class="quiet">Disks and CD-ROMs change at once, without Save. If an image is outside the VM's own folder, Limina asks you on the Mac before the VM next starts.</p>

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::console::{self, Levers};
-use crate::control::{Control, Refusal};
+use crate::control::{Control, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
 use crate::servers::{self, Servers};
@@ -192,6 +192,8 @@ pub fn router(app: App, door: Door) -> Router {
     let door = Arc::new(door);
     let guarded = Router::new()
         .route("/api/vms", get(vms))
+        .route("/api/vms/new", get(means).post(create))
+        .route("/api/vms/{id}/delete", post(remove))
         .route("/api/vms/{id}/start", post(start))
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/console", get(open_console))
@@ -395,6 +397,19 @@ async fn vms(State(app): State<App>) -> Result<Json<Listing>, Failure> {
     let server = app.name.clone();
     let vms = blocking(app, Control::list).await?;
     Ok(Json(Listing { server, vms }))
+}
+
+async fn means(State(app): State<App>) -> Result<Json<Means>, Failure> {
+    blocking(app, Control::means).await.map(Json)
+}
+
+async fn create(State(app): State<App>, Json(new): Json<New>) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.create(new)).await.map(Json)
+}
+
+async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode, Failure> {
+    blocking(app, move |c| c.delete(&id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn start(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {

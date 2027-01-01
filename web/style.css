@@ -54,8 +54,13 @@ dialog form { display: flex; justify-content: flex-end; gap: 8px; }
 .server + .server { margin-top: 28px; }
 .server-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
 .server-name { font-size: 18px; overflow-wrap: anywhere; }
-.remove-server { margin-left: auto; }
+.server-head .actions { margin-left: auto; }
 .name { font-size: 16px; margin: 0; }
+#making { width: min(620px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); }
+#making h2 { margin-bottom: 16px; overflow-wrap: anywhere; }
+#making p { margin: 0; }
+#making .size { width: 100px; }
+#making input[type="checkbox"] { width: auto; }
 #adding { width: min(460px, calc(100vw - 24px)); max-width: none; }
 #adding-form { display: grid; gap: 10px; margin-top: 8px; }
 #adding p { margin: 0; }

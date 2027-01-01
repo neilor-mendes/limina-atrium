@@ -51,6 +51,10 @@ enum Command {
         /// The limina command to use, instead of the one in /Applications/Limina.app.
         #[arg(long, value_name = "PATH", env = "ATRIUM_LIMINA")]
         limina: Option<PathBuf>,
+        /// A folder of ISOs to offer for new VMs. limina does not ask on the Mac before a VM made
+        /// with one of them starts, as it does for any other file.
+        #[arg(long, value_name = "FOLDER")]
+        images: Option<PathBuf>,
     },
     /// The keys that open the server. A change counts at once, also for one that is running.
     #[command(subcommand)]
@@ -87,7 +91,8 @@ fn main() -> Result<()> {
             port,
             listen,
             limina,
-        } => serve(keys, create_key, port, listen, limina)?,
+            images,
+        } => serve(keys, create_key, port, listen, limina, images)?,
         Command::Fingerprint => println!("{}", identity(&keys)?.fingerprint()),
     }
     Ok(())
@@ -138,8 +143,15 @@ async fn serve(
     port: u16,
     listen: Vec<IpAddr>,
     limina: Option<PathBuf>,
+    images: Option<PathBuf>,
 ) -> Result<()> {
     let limina = control::find_limina(limina)?;
+    let images = images
+        .map(|dir| {
+            let at = dir.canonicalize().ok().filter(|d| d.is_dir());
+            at.with_context(|| format!("--images: {} is not a folder", dir.display()))
+        })
+        .transpose()?;
     anyhow::ensure!(
         create_key.is_some() || !keys.list()?.is_empty(),
         "there is no key to sign in with: run `atrium serve --create-key`"
@@ -165,7 +177,7 @@ async fn serve(
         );
     }
     println!("Atrium is at http://localhost:{port}");
-    let control = control::Control::new(limina, None);
+    let control = control::Control::new(limina, None, images);
     let name = mac_name();
     let servers = Servers::at(
         keys.path().with_file_name("servers.toml"),

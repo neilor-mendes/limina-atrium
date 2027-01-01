@@ -1,7 +1,7 @@
 # Atrium
 
 A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version
-lists them, starts, resumes and stops them, changes their settings and drives, and shows
+lists them, makes and deletes them, starts, resumes and stops them, changes their settings and drives, and shows
 their serial console, from a browser on the same Mac.
 
 It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build.
@@ -81,6 +81,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | | |
 |---|---|
 | `GET /api/vms` | the server's name, and its VMs with their state |
+| `GET /api/vms/new` | what a new VM can have: the ISOs offered, and the Mac's size |
+| `POST /api/vms/new` | make a VM; answers it, stopped |
+| `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
@@ -105,11 +108,36 @@ another by then:
 {"revision": "…", "do": "detach-cdrom", "index": 0}
 ```
 
+A new VM, whose `installer` is one of the ISOs offered, `{"path": "/Users/me/debian.iso"}`, or null:
+
+```json
+{"name": "Box", "cpus": 2, "memory": "2G", "disk": "32G", "window": false, "installer": {"image": "debian.iso"}}
+```
+
 `id` is the UUID in the VM's definition. A POST with a body needs `Content-Type: application/json`.
 
 A VM that needs your agreement to something, such as reaching a new file, is not started: agree in
 Limina on the Mac, then start it here. Attaching an image from outside the VM's own folder is such a
 thing.
+
+## Making and deleting VMs
+
+**New VM…** makes one with a blank disk, and an ISO to install from. Without a window the
+installation runs on the serial console, which Debian's installer can do; one with only a graphical
+installer needs **Window** on, and someone at the Mac.
+
+limina asks on the Mac before a VM first starts with a file from outside its folder. For a Mac
+nobody sits at, name a folder of ISOs when starting Atrium:
+
+```sh
+atrium serve --images ~/ISOs
+```
+
+The ISOs in it are offered by name, and limina does not ask about a VM made with one: whoever holds
+a key may use everything in that folder, so keep only installers there.
+
+**Move to Trash**, in Settings, deletes a stopped VM with the disks in its folder. Put it back from
+the Trash on the Mac. Disk images elsewhere are not touched.
 
 ## Settings and drives
 
@@ -144,7 +172,7 @@ live and whether typing is on.
 
 - `src/limina.rs`: the part of limina that finds VMs and reads their state, carried over because
   limina keeps it in a binary. It names the commit it came from. It only reads.
-- `src/control.rs`: starts and stops through the `limina` command, so limina's checks apply.
+- `src/control.rs`: makes, starts and stops through the `limina` command, so limina's checks apply.
 - `src/settings.rs`: changes `vm.toml` and the disk images, by the rules of limina's own Settings
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong

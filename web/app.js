@@ -66,6 +66,7 @@ class Site {
     this.part(".server-address").textContent = server ? server.address : "";
     this.part(".remove-server").hidden = !server;
     this.part(".remove-server").onclick = () => this.remove();
+    this.part(".new-vm").onclick = () => openMaking(this);
     $("servers").append(this.element);
     this.refresh();
   }
@@ -78,6 +79,10 @@ class Site {
     this.asking = -1;
     clearTimeout(this.timer);
     this.element.remove();
+  }
+
+  get name() {
+    return this.part(".server-name").textContent;
   }
 
   path(vm, verb) {
@@ -417,6 +422,81 @@ for (const kind of ["disk", "cdrom"]) {
     if (await change({ do: `attach-${kind}`, path: path.value.trim() })) path.value = "";
   };
 }
+
+$("delete-vm").onsubmit = async (event) => {
+  event.preventDefault();
+  const mine = editing;
+  const text = `It goes to the Trash on ${mine.site.name} with the disks in its folder; images elsewhere stay where they are. The space is free again once the Trash is emptied there.`;
+  if (!(await ask(`Delete ${$("settings-title").textContent}?`, text, "Move to Trash", true)) || editing !== mine) return;
+  $("settings-error").textContent = "";
+  try {
+    await call("POST", mine.site.path(mine.id, "delete"));
+    $("settings").close();
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("settings-error").textContent = why(e);
+    $("settings-error").scrollIntoView({ block: "nearest" });
+  }
+  mine.site.refresh();
+};
+
+// The New VM dialog: the site to make it on.
+let making = null;
+
+async function openMaking(site) {
+  let means;
+  try {
+    means = await call("GET", `${site.base}/new`);
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    site.part(".offline").textContent = why(e);
+    site.part(".offline").hidden = false;
+    return;
+  }
+  making = site;
+  const { mac, images } = means;
+  $("making-form").reset();
+  $("making-error").textContent = "";
+  $("making-title").textContent = `New VM on ${site.name}`;
+  // Leave the Mac half of what it has.
+  $("new-cpus").value = Math.max(1, Math.min(4, mac.cpus / 2));
+  $("new-memory").value = mac.memory && mac.memory < 8 * 2 ** 30 ? "2G" : "4G";
+  $("new-size").value = "32G";
+  $("new-hint-cpus").textContent = `this Mac has ${mac.cpus}`;
+  $("new-hint-memory").textContent = mac.memory ? `this Mac has ${gb(mac.memory)}` : "";
+  $("new-hint-size").textContent = `takes room as the guest fills it${mac.free === null ? "" : `; ${gb(mac.free)} free now`}`;
+  const choices = images.map((name) => new Option(name, `image:${name}`));
+  $("new-installer").replaceChildren(...choices, new Option("Another ISO on that Mac…", "path"), new Option("Nothing yet", "none"));
+  $("new-installer").onchange();
+  $("making").showModal();
+}
+
+$("new-installer").onchange = () => {
+  const other = $("new-installer").value === "path";
+  for (const at of document.querySelectorAll(".new-path")) at.hidden = !other;
+  $("new-path").required = other;
+};
+$("making-cancel").onclick = () => $("making").close();
+
+$("making-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const site = making;
+  const from = $("new-installer").value;
+  const installer = from === "none" ? null : from === "path" ? { path: $("new-path").value.trim() } : { image: from.slice("image:".length) };
+  const vm = { name: $("new-name").value, cpus: Number($("new-cpus").value), memory: $("new-memory").value, disk: $("new-size").value, window: $("new-window").checked, installer };
+  $("making-error").textContent = "";
+  $("making-go").disabled = true;
+  try {
+    await call("POST", `${site.base}/new`, vm);
+    $("making").close();
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("making-error").textContent = why(e);
+  } finally {
+    $("making-go").disabled = false;
+  }
+  site.refresh();
+};
 
 // Adding a server: first its fingerprint, for the user to compare, then the key.
 let looked = null;

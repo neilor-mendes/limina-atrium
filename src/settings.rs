@@ -276,12 +276,17 @@ pub fn read(bundle: &Path) -> Result<Settings> {
             .map(|n| n.ssh_port),
         disks,
         cdroms: cdroms.collect(),
-        mac: Mac {
-            cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            memory: mac_memory(),
-            free: free_space(bundle),
-        },
+        mac: mac(bundle),
     })
+}
+
+/// What this Mac has, with the room there is where `at` is.
+pub fn mac(at: &Path) -> Mac {
+    Mac {
+        cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        memory: mac_memory(),
+        free: free_space(at),
+    }
 }
 
 /// Make `change` to the VM as `revision` named it. Two of these must not run at once. `firmware`
@@ -461,7 +466,7 @@ fn write(bundle: &Path, text: &str) -> Result<()> {
 
 /// Keep a stopped VM stopped: a start waits a moment and is then refused. `None` when it is
 /// running. Shared, as limina's own saves are, so the VM still reads as stopped.
-fn hold_stopped(bundle: &Path) -> Result<Option<File>> {
+pub fn hold_stopped(bundle: &Path) -> Result<Option<File>> {
     std::fs::create_dir_all(bundle.join("run")).context("creating the VM's run folder")?;
     let lock = File::options()
         .create(true)
@@ -758,7 +763,7 @@ fn grow(path: &Path, to: u64) -> Result<()> {
 
 /// `64G`, `64 GB`, `512M` or `1T`, in bytes. A bare number is refused: it could be meant as either
 /// bytes or gigabytes, and growing a disk is not undone.
-fn whole_mib(text: &str) -> Result<u64> {
+pub fn whole_mib(text: &str) -> Result<u64> {
     let bad = || {
         format!(
             "{:?} is not a size. Use \"64G\", \"512M\" or \"1T\".",
