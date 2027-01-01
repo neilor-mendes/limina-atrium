@@ -10,13 +10,50 @@ term.open($("screen"));
 $("settings").href = $("to-serial").href = vm.page("settings");
 $("to-serial").hash = "display";
 
-// As large as there is room for, within reason.
+const expanded = () => document.body.classList.contains("expanded");
+
+// As large as there is room for, and within reason while there is a page around it. What is taken
+// off is the space around the terminal, its scroll bar and the line under it.
 function fit() {
   const room = $("room").getBoundingClientRect();
-  term.options.fontSize = Math.max(12, Math.min(20, Math.floor((room.width - 64) / 80 / 0.61), Math.floor((room.height - 88) / 24 / 1.2)));
+  const [beside, above, least, most] = expanded() ? [32, 0, 8, 200] : [64, 88, 12, 20];
+  const fits = (size) => {
+    term.options.fontSize = size;
+    const text = document.querySelector(".xterm-screen").getBoundingClientRect();
+    return text.width <= room.width - beside && text.height <= room.height - above;
+  };
+  let [low, high] = [least, most];
+  while (low < high) {
+    const size = Math.ceil((low + high) / 2);
+    if (fits(size)) low = size;
+    else high = size - 1;
+  }
+  fits(low);
 }
 addEventListener("resize", fit);
 fit();
+
+// Expanded, the console has the whole page, and its buttons are over its corner only while the
+// pointer moves.
+let still = null;
+function stir() {
+  document.body.classList.remove("still");
+  clearTimeout(still);
+  still = setTimeout(() => document.body.classList.add("still"), 2500);
+}
+addEventListener("pointermove", stir);
+addEventListener("pointerdown", stir);
+
+function expand(on) {
+  document.body.classList.toggle("expanded", on);
+  $("expand").textContent = on ? "Collapse" : "Expand";
+  fit();
+  stir();
+  if (on || typing) term.focus();
+}
+$("expand").onclick = () => expand(!expanded());
+// While typing, Escape is the guest's.
+addEventListener("keydown", (e) => e.key === "Escape" && expanded() && !typing && !document.querySelector("dialog[open]") && expand(false), true);
 
 const bytes = new TextEncoder();
 let socket = null;
@@ -40,6 +77,7 @@ function say(status) {
   $("typing").disabled = !status.live;
   const turned = live !== status.live;
   live = status.live;
+  document.body.classList.toggle("live", live);
   if (turned) look();
   $("typing").textContent = status.typing ? "Stop Typing" : "Allow Typing…";
   if (status.clear) term.reset();
@@ -54,6 +92,7 @@ function connect() {
   socket.onmessage = ({ data }) => (typeof data === "string" ? say(JSON.parse(data)) : term.write(new Uint8Array(data)));
   socket.onclose = async () => {
     typing = false;
+    document.body.classList.remove("live");
     term.options.disableStdin = true;
     $("typing").disabled = true;
     $("typing").textContent = "Allow Typing…";

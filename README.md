@@ -174,6 +174,10 @@ any program running as you can type there. Atrium turns it off again when the la
 types is closed, or when Atrium is ended. If Atrium is killed outright it stays on until the VM
 stops.
 
+**Expand** gives the console the whole browser page. It keeps its 80 columns by 24 lines, which is
+all a serial line can have, so what grows is the text. Its buttons come back when the pointer moves;
+**Collapse**, or Escape while you are not typing, ends it.
+
 On the WebSocket, binary messages are the line's bytes in either direction. The text messages `type`
 and `watch` ask to type and to stop; those from the server are JSON, saying whether the line is
 live and whether typing is on.

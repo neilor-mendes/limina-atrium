@@ -170,3 +170,14 @@
   .state[data-state="error"] { @apply text-danger; }
   .state[data-state="paused-disk-full"] { @apply text-warning; }
 }
+
+/* The console over the whole page. In no layer, so that it goes before the page's utilities. Its bar
+   is a few buttons in the corner, which go while the pointer is still, and stay, with the reason,
+   while there is nothing live to look at. */
+.expanded {
+  .bar { @apply fixed top-2 right-2 z-10 max-w-[calc(100vw-16px)] rounded-card border border-line py-2 transition-opacity; }
+  .bar > :is(a, h1), &.live #status, #settings, #room > .hint { @apply hidden; }
+  #room { @apply bg-glass p-0; }
+  #screen { @apply rounded-none p-0; }
+  &.still.live .bar:not(:has(:focus-visible)) { @apply pointer-events-none opacity-0; }
+}
