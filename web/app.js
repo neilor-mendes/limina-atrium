@@ -362,6 +362,7 @@ async function change(what) {
   if (editing !== mine) return false;
   if (answer) take(answer, what.do === "set" && !error);
   else allow();
+  if (unsaved()) $("saved").textContent = "Not saved yet";
   if (error) {
     $("settings-error").textContent = why(error);
     $("settings-error").scrollIntoView({ block: "nearest" });
@@ -370,14 +371,37 @@ async function change(what) {
   return error === null;
 }
 
-$("settings-close").onclick = () => $("settings").close();
+// The settings as typed, in the words of a change; what the VM's state does not let change is left out.
+function typed() {
+  const what = { name: $("set-name").value };
+  if (shown.ssh_port !== null) what.ssh_port = Number($("set-ssh").value);
+  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value, window: $("set-window").checked });
+  return what;
+}
+
+const unsaved = () => shown.open !== "nothing" && Object.entries(typed()).some(([key, value]) => value !== (shown[key] ?? ""));
+
+// Disks change at once and these do not, so say so, and do not drop them in silence.
+$("general").oninput = () => {
+  $("saved").textContent = unsaved() ? "Not saved yet" : "";
+};
+
+async function closeSettings() {
+  const text = "What you changed above the disks has not been saved, and the VM does not use it.";
+  if (!unsaved() || (await ask("Close without saving?", text, "Discard Changes", true))) $("settings").close();
+}
+$("settings-close").onclick = closeSettings;
+$("settings").addEventListener("cancel", (event) => {
+  // Also heard from the question opened over it.
+  if (event.target !== $("settings")) return;
+  event.preventDefault();
+  closeSettings();
+});
 $("settings").addEventListener("close", () => (editing = null));
 
 $("general").onsubmit = async (event) => {
   event.preventDefault();
-  const what = { do: "set", name: $("set-name").value };
-  if (shown.ssh_port !== null) what.ssh_port = Number($("set-ssh").value);
-  if (shown.open === "all") Object.assign(what, { cpus: Number($("set-cpus").value), memory: $("set-memory").value, serial_console: $("set-serial").value, window: $("set-window").checked });
+  const what = { do: "set", ...typed() };
   if (await change(what)) $("saved").textContent = "Saved";
 };
 
