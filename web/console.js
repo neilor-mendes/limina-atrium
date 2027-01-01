@@ -15,11 +15,11 @@ const expanded = () => document.body.classList.contains("expanded");
 const preview = new URLSearchParams(location.search).has("preview");
 if (preview) document.body.classList.add("preview");
 
-// As large as there is room for, and within reason while there is a page around it. What is taken
-// off is the space around the terminal, its scroll bar.
+// The size of text anywhere, or less where there is no room for that. Expanded, as large as there is
+// room for. What is taken off is the space around the terminal, its scroll bar.
 function fit() {
   const room = $("room").getBoundingClientRect();
-  const [beside, above, least, most] = preview ? [20, 0, 3, 20] : expanded() || framed ? [32, 0, 8, 200] : [64, 56, 12, 20];
+  const [beside, above, least, most] = preview ? [20, 0, 3, 14] : expanded() ? [32, 0, 8, 200] : framed ? [32, 0, 8, 14] : [64, 56, 12, 14];
   const fits = (size) => {
     term.options.fontSize = size;
     const text = document.querySelector(".xterm-screen").getBoundingClientRect();
