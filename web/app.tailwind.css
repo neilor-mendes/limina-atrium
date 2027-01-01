@@ -1,0 +1,42 @@
+/* Made into app.css by `npm run css`. Classes are found in the pages and scripts beside this. */
+@import "tailwindcss" source(none);
+@source "./*.html";
+@source "./*.js";
+
+@theme {
+  --font-sans: system-ui, sans-serif;
+}
+
+@layer base {
+  :root { color-scheme: light dark; }
+  body { @apply bg-zinc-100 text-zinc-900 text-[15px] dark:bg-zinc-950 dark:text-zinc-100; }
+  code { @apply rounded bg-zinc-500/10 px-1 py-0.5 text-[13px]; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-blue-600 dark:outline-blue-400; }
+}
+
+/* What more than one page or place has. Everything else is utilities, in the pages. */
+@layer components {
+  .btn {
+    @apply inline-flex cursor-pointer items-center justify-center rounded-lg bg-white px-3.5 py-1.5 font-medium whitespace-nowrap shadow-xs ring-1 ring-zinc-300 ring-inset
+      hover:bg-zinc-50 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-white
+      dark:bg-zinc-800 dark:ring-zinc-600 dark:hover:bg-zinc-700 dark:disabled:hover:bg-zinc-800;
+  }
+  .btn-primary {
+    @apply bg-blue-600 text-white ring-blue-600 hover:bg-blue-700 disabled:hover:bg-blue-600
+      dark:bg-blue-600 dark:ring-blue-600 dark:hover:bg-blue-500 dark:disabled:hover:bg-blue-600;
+  }
+  .btn-danger { @apply text-red-700 dark:text-red-400; }
+  .field {
+    @apply w-full rounded-lg bg-white px-3 py-1.5 shadow-xs ring-1 ring-zinc-300 ring-inset placeholder:text-zinc-400 disabled:opacity-50
+      dark:bg-zinc-800 dark:ring-zinc-600 dark:placeholder:text-zinc-500;
+  }
+  .check { @apply size-4 shrink-0 accent-blue-600 disabled:opacity-50; }
+  .card { @apply rounded-xl bg-white shadow-sm ring-1 ring-zinc-950/10 dark:bg-zinc-900 dark:ring-white/10; }
+  .dialog {
+    @apply m-auto max-h-[calc(100dvh-24px)] w-[calc(100vw-24px)] overflow-y-auto rounded-2xl bg-white p-6 text-zinc-900 shadow-xl ring-1 ring-zinc-950/10
+      backdrop:bg-zinc-950/40 dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/10;
+  }
+  .hint { @apply text-sm text-zinc-600 dark:text-zinc-400; }
+  .problem { @apply text-sm wrap-anywhere whitespace-pre-wrap text-red-700 empty:hidden dark:text-red-400; }
+  .banner { @apply rounded-lg bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 ring-1 ring-amber-300 ring-inset dark:bg-amber-950/50 dark:text-amber-200 dark:ring-amber-800; }
+}

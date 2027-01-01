@@ -101,14 +101,14 @@ class Site {
       this.part(".server-name").textContent = answer.server;
       this.part(".offline").hidden = true;
       this.part(".empty").hidden = this.vms.length > 0;
-      this.element.classList.remove("stale");
+      delete this.element.dataset.stale;
       this.draw();
     } catch (e) {
       if (mine !== this.asking) return;
       if (e instanceof SignedOut) return show(false);
       this.part(".offline").textContent = `Not up to date. ${why(e)}`;
       this.part(".offline").hidden = false;
-      this.element.classList.add("stale");
+      this.element.dataset.stale = "";
       if (this.server) pause = RETRY_MS;
     }
     this.timer = setTimeout(() => this.refresh(), pause);
@@ -237,7 +237,7 @@ function ask(title, text, yes, danger) {
   $("ask-title").textContent = title;
   $("ask-text").textContent = text;
   $("ask-yes").textContent = yes;
-  $("ask-yes").classList.toggle("danger", danger);
+  $("ask-yes").classList.toggle("btn-danger", danger);
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise((done) => {
@@ -321,7 +321,7 @@ function diskRow(disk, index) {
   if (index === 0) parts.push("the VM's first disk, always attached");
   if (disk.fixed && !disk.read_only) parts.push(`cannot be grown: ${disk.fixed}`);
   const row = driveRow(disk.path, parts.join(" · "));
-  const grow = row.querySelector(".grow");
+  const grow = row.querySelector(".resize-disk");
   const size = grow.querySelector("input");
   size.setAttribute("aria-label", `New size of ${disk.path}`);
   grow.hidden = disk.fixed !== null;
@@ -341,8 +341,8 @@ function diskRow(disk, index) {
 
 function cdromRow(cdrom, index) {
   const row = driveRow(cdrom.path, cdrom.problem ? `The VM does not start with it: ${cdrom.problem}` : "");
-  row.querySelector(".detail").classList.toggle("error", cdrom.problem !== null);
-  row.querySelector(".grow").hidden = true;
+  row.querySelector(".detail").toggleAttribute("data-problem", cdrom.problem !== null);
+  row.querySelector(".resize-disk").hidden = true;
   const detach = row.querySelector(".detach");
   detach.textContent = "Detach";
   detach.onclick = () => change({ do: "detach-cdrom", index });

@@ -219,8 +219,8 @@ pub fn router(app: App, door: Door) -> Router {
             get(|| asset("text/javascript", include_str!("../web/app.js"))),
         )
         .route(
-            "/style.css",
-            get(|| asset("text/css", include_str!("../web/style.css"))),
+            "/app.css",
+            get(|| asset("text/css", include_str!("../web/app.css"))),
         )
         .route(
             "/screen",

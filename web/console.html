@@ -4,27 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Console – Atrium</title>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/xterm.css">
 <script src="/xterm.js" defer></script>
 <script src="/console.js" defer></script>
 </head>
-<body class="console">
-<header>
+<body class="p-5">
+<header class="mb-4 flex flex-wrap items-center justify-between gap-4">
   <div>
-    <h1 id="name">Console</h1>
-    <p id="status" class="quiet" role="status">Connecting…</p>
+    <h1 id="name" class="text-xl font-semibold wrap-anywhere">Console</h1>
+    <p id="status" class="hint" role="status">Connecting…</p>
   </div>
-  <button id="typing" disabled>Allow Typing…</button>
+  <button id="typing" class="btn" disabled>Allow Typing…</button>
 </header>
-<div id="screen"></div>
-<p class="quiet">A login appears here only if the guest runs one on its serial line: in the VM's Settings, set Serial console to “Display and serial”.</p>
-<dialog id="ask">
-  <h2>Type into this VM's console?</h2>
-  <p>What you type goes straight to the guest, and a guest in trouble may offer a root shell here. While this is on, other programs you run on the Mac can type into it too. It is turned off when you close this page.</p>
-  <form method="dialog">
-    <button value="cancel" autofocus>Cancel</button>
-    <button value="yes">Allow Typing</button>
+<div id="screen" class="w-fit max-w-full overflow-x-auto rounded-lg bg-black p-2.5"></div>
+<p class="hint mt-3">A login appears here only if the guest runs one on its serial line: in the VM's Settings, set Serial console to “Display and serial”.</p>
+<dialog id="ask" class="dialog max-w-md">
+  <h2 class="text-lg font-semibold">Type into this VM's console?</h2>
+  <p class="mt-2 mb-6 text-zinc-700 dark:text-zinc-300">What you type goes straight to the guest, and a guest in trouble may offer a root shell here. While this is on, other programs you run on the Mac can type into it too. It is turned off when you close this page.</p>
+  <form method="dialog" class="flex justify-end gap-2">
+    <button value="cancel" class="btn" autofocus>Cancel</button>
+    <button value="yes" class="btn btn-primary">Allow Typing</button>
   </form>
 </dialog>
 </body>

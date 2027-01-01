@@ -209,6 +209,17 @@ not reach the guest.
 
 `cargo test` runs without Limina.app, against a stand-in for its command.
 
+The pages are styled with [Tailwind CSS](https://tailwindcss.com). `web/app.css` is generated from
+`web/app.tailwind.css` and the classes used in the pages, and is committed, so building Atrium needs
+only Rust. After changing a class, a page or `app.tailwind.css`, make it again with Node:
+
+```
+npm install
+npm run css
+```
+
+and then build Atrium, which carries the file inside it.
+
 ## Next
 
 1. The screen of a VM without a window, which needs limina to give such a VM a display.
