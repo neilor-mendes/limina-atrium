@@ -20,15 +20,46 @@
 </main>
 <div id="center" hidden>
   <header>
-    <h1 id="server"></h1>
-    <button id="sign-out">Sign Out</button>
+    <h1>Atrium</h1>
+    <div class="actions">
+      <button id="add-server">Add Server…</button>
+      <button id="sign-out">Sign Out</button>
+    </div>
   </header>
-  <main>
-    <p id="offline" class="banner" role="status" hidden></p>
-    <ul id="vms"></ul>
-    <p id="empty" class="quiet" hidden>There are no VMs on this Mac yet. Make one in Limina.</p>
-  </main>
+  <main id="servers"></main>
 </div>
+<template id="server">
+  <section class="server">
+    <div class="server-head">
+      <h2 class="server-name"></h2>
+      <span class="server-address quiet"></span>
+      <button class="remove-server">Remove…</button>
+    </div>
+    <p class="banner offline" role="status" hidden></p>
+    <ul class="vms"></ul>
+    <p class="empty quiet" hidden>There are no VMs on this Mac yet. Make one in Limina.</p>
+  </section>
+</template>
+<dialog id="adding" aria-labelledby="adding-title">
+  <h2 id="adding-title">Add a server</h2>
+  <form id="adding-form">
+    <p class="quiet">On the other Mac, start Atrium with <code>--listen</code> and make a key for this one with <code>atrium key create</code>.</p>
+    <label for="adding-address">Address</label>
+    <input id="adding-address" placeholder="192.168.1.20:7345" required autocomplete="off" spellcheck="false">
+    <label for="adding-key">Key</label>
+    <input id="adding-key" type="password" required autocomplete="off">
+    <div id="adding-compare" hidden>
+      <p>Is this the fingerprint the other Mac shows? It is printed by <code>atrium fingerprint</code> there.</p>
+      <p><code id="adding-fingerprint"></code></p>
+      <p class="quiet">If it is not, something else is answering at that address: cancel. The key is sent only once you add it.</p>
+    </div>
+    <p id="adding-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="adding-cancel">Cancel</button>
+      <button id="adding-go" class="primary">Continue</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="ask">
   <h2 id="ask-title"></h2>
   <p id="ask-text"></p>
@@ -104,7 +135,7 @@
   <li>
     <span class="dot" aria-hidden="true"></span>
     <div class="about">
-      <h2 class="name"></h2>
+      <h3 class="name"></h3>
       <p class="detail"></p>
       <p class="error" role="alert"></p>
     </div>

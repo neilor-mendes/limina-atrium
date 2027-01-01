@@ -2,6 +2,8 @@
 "use strict";
 
 const REFRESH_MS = 2000;
+// For another server that does not answer.
+const RETRY_MS = 10000;
 const $ = (id) => document.getElementById(id);
 const WORDS = {
   stopped: "Stopped",
@@ -12,13 +14,7 @@ const WORDS = {
   stopping: "Shutting down",
 };
 
-// What is under way or went wrong here, by VM. The server does not know either.
-const busy = new Map();
-const failed = new Map();
-const rows = new Map();
-let latest = [];
-let timer = 0;
-let asking = 0;
+let sites = [];
 
 class SignedOut extends Error {}
 
@@ -38,123 +34,194 @@ async function call(method, path, body) {
 function show(signedIn) {
   $("center").hidden = !signedIn;
   $("sign-in").hidden = signedIn;
-  clearTimeout(timer);
-  if (!signedIn) {
-    latest = [];
-    failed.clear();
-    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
-    draw();
-    $("key").focus();
-  }
+  if (signedIn) return;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  for (const site of sites) site.end();
+  sites = [];
+  $("key").focus();
 }
 
 const size = (mib) => (mib < 1024 ? `${mib} MB` : `${(mib / 1024).toFixed(1)} GB`);
 
-function detail(vm) {
-  if (vm.problem) return "";
-  const parts = [busy.get(vm.id) || WORDS[vm.state]];
-  parts.push(`${vm.cpus} CPUs`, `${vm.memory.replace(/G(iB|B)?$/, " GB")} memory`);
-  if (vm.usage) parts.push(`using ${size(vm.usage.held_mib)}, ${(vm.usage.cpu_permille / 10).toFixed(0)}% CPU`);
-  if (vm.ssh_port) parts.push(`SSH port ${vm.ssh_port}`);
-  else if (vm.address) parts.push(vm.address);
-  return parts.join(" · ");
-}
-
-function makeRow(key) {
-  const row = $("row").content.firstElementChild.cloneNode(true);
-  const vm = () => latest.find((v) => keyOf(v) === key);
-  const part = (name) => row.querySelector(name);
-  part(".start").onclick = () => act(vm(), "start", "Starting");
-  part(".stop").onclick = () => act(vm(), "stop", "Shutting down", {});
-  part(".open-settings").onclick = () => openSettings(vm());
-  part(".force").onclick = async () => {
-    const { id, name } = vm();
-    const text = "It ends at once, as if its power were cut. What the guest has not saved is lost.";
-    if (await ask(`Force ${name} to stop?`, text, "Force Stop", true)) act({ id }, "stop", "Stopping", { force: true });
-  };
-  return row;
-}
+// What failed, in words: the browser's own are about JavaScript.
+const why = (e) => (e instanceof TypeError ? "The server does not answer." : e.message);
 
 // Two copies of one bundle share an id, and one that cannot be read has none.
 const keyOf = (vm) => `${vm.id}/${vm.name}`;
 
-// Rows are kept from one refresh to the next, so a focused button stays focused.
-function draw() {
-  const list = $("vms");
-  const gone = new Set(rows.keys());
-  latest.forEach((vm, i) => {
-    const key = keyOf(vm);
-    gone.delete(key);
-    if (!rows.has(key)) rows.set(key, makeRow(key));
-    const row = rows.get(key);
-    if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
-    const set = (name, text) => {
-      const at = row.querySelector(name);
-      if (at.textContent !== text) at.textContent = text;
+// One Mac's VMs: this server's own, or those of another it passes requests on to.
+class Site {
+  constructor(server) {
+    this.server = server;
+    this.base = server ? `/api/servers/${server.id}/vms` : "/api/vms";
+    this.vms = [];
+    this.rows = new Map();
+    // What is under way or went wrong here, by VM. The server does not know either.
+    this.busy = new Map();
+    this.failed = new Map();
+    this.asking = 0;
+    this.timer = 0;
+    this.element = $("server").content.firstElementChild.cloneNode(true);
+    this.part(".server-name").textContent = server ? server.name : "This Mac";
+    this.part(".server-address").textContent = server ? server.address : "";
+    this.part(".remove-server").hidden = !server;
+    this.part(".remove-server").onclick = () => this.remove();
+    $("servers").append(this.element);
+    this.refresh();
+  }
+
+  part(name) {
+    return this.element.querySelector(name);
+  }
+
+  end() {
+    this.asking = -1;
+    clearTimeout(this.timer);
+    this.element.remove();
+  }
+
+  path(vm, verb) {
+    return `${this.base}/${encodeURIComponent(vm)}/${verb}`;
+  }
+
+  async refresh() {
+    if (this.asking < 0) return;
+    clearTimeout(this.timer);
+    const mine = ++this.asking;
+    let pause = REFRESH_MS;
+    try {
+      const answer = await call("GET", this.base);
+      if (mine !== this.asking) return;
+      this.vms = answer.vms;
+      this.part(".server-name").textContent = answer.server;
+      this.part(".offline").hidden = true;
+      this.part(".empty").hidden = this.vms.length > 0;
+      this.element.classList.remove("stale");
+      this.draw();
+    } catch (e) {
+      if (mine !== this.asking) return;
+      if (e instanceof SignedOut) return show(false);
+      this.part(".offline").textContent = `Not up to date. ${why(e)}`;
+      this.part(".offline").hidden = false;
+      this.element.classList.add("stale");
+      if (this.server) pause = RETRY_MS;
+    }
+    this.timer = setTimeout(() => this.refresh(), pause);
+  }
+
+  detail(vm) {
+    if (vm.problem) return "";
+    const parts = [this.busy.get(vm.id) || WORDS[vm.state]];
+    parts.push(`${vm.cpus} ${vm.cpus === 1 ? "CPU" : "CPUs"}`, `${vm.memory.replace(/G(iB|B)?$/, " GB").replace(/M(iB|B)?$/, " MB")} memory`);
+    if (vm.usage) parts.push(`using ${size(vm.usage.held_mib)}, ${(vm.usage.cpu_permille / 10).toFixed(0)}% CPU`);
+    if (vm.ssh_port) parts.push(`SSH port ${vm.ssh_port}`);
+    else if (vm.address) parts.push(vm.address);
+    return parts.join(" · ");
+  }
+
+  makeRow(key) {
+    const row = $("row").content.firstElementChild.cloneNode(true);
+    const vm = () => this.vms.find((v) => keyOf(v) === key);
+    const part = (name) => row.querySelector(name);
+    part(".open-settings").onclick = () => openSettings(this, vm());
+    part(".start").onclick = () => this.act(vm().id, "start", "Starting");
+    part(".stop").onclick = () => this.act(vm().id, "stop", "Shutting down", {});
+    part(".force").onclick = async () => {
+      const { id, name } = vm();
+      const text = "It ends at once, as if its power were cut. What the guest has not saved is lost.";
+      if (await ask(`Force ${name} to stop?`, text, "Force Stop", true)) this.act(id, "stop", "Stopping", { force: true });
     };
-    row.dataset.state = vm.state;
-    set(".name", vm.name);
-    set(".detail", detail(vm));
-    set(".error", failed.get(vm.id) || vm.problem || "");
-    const atRest = vm.state === "stopped" || vm.state === "suspended";
-    const button = (name, shown) => {
-      const at = row.querySelector(name);
-      at.hidden = !shown || !vm.id;
-      at.disabled = busy.has(vm.id);
-      return at;
-    };
-    row.querySelector(".open-settings").hidden = !vm.id;
-    const console = row.querySelector(".open-console");
-    console.hidden = !vm.id;
-    console.href = `/console?vm=${encodeURIComponent(vm.id)}`;
-    button(".start", atRest).textContent = vm.state === "suspended" ? "Resume" : "Start";
-    button(".stop", vm.state === "running" || vm.state === "paused-disk-full");
-    button(".force", !atRest && vm.state !== "parked");
-  });
-  for (const key of gone) {
-    rows.get(key).remove();
-    rows.delete(key);
+    return row;
+  }
+
+  // Rows are kept from one refresh to the next, so a focused button stays focused.
+  draw() {
+    const list = this.part(".vms");
+    const gone = new Set(this.rows.keys());
+    this.vms.forEach((vm, i) => {
+      const key = keyOf(vm);
+      gone.delete(key);
+      if (!this.rows.has(key)) this.rows.set(key, this.makeRow(key));
+      const row = this.rows.get(key);
+      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
+      const set = (name, text) => {
+        const at = row.querySelector(name);
+        if (at.textContent !== text) at.textContent = text;
+      };
+      row.dataset.state = vm.state;
+      set(".name", vm.name);
+      set(".detail", this.detail(vm));
+      set(".error", this.failed.get(vm.id) || vm.problem || "");
+      const atRest = vm.state === "stopped" || vm.state === "suspended";
+      const button = (name, shown) => {
+        const at = row.querySelector(name);
+        at.hidden = !shown || !vm.id;
+        at.disabled = this.busy.has(vm.id);
+        return at;
+      };
+      row.querySelector(".open-settings").hidden = !vm.id;
+      const console = row.querySelector(".open-console");
+      console.hidden = !vm.id;
+      console.href = `/console?${new URLSearchParams({ vm: vm.id, ...(this.server && { server: this.server.id }) })}`;
+      button(".start", atRest).textContent = vm.state === "suspended" ? "Resume" : "Start";
+      button(".stop", vm.state === "running" || vm.state === "paused-disk-full");
+      button(".force", !atRest && vm.state !== "parked");
+    });
+    for (const key of gone) {
+      this.rows.get(key).remove();
+      this.rows.delete(key);
+    }
+  }
+
+  fail(id, message) {
+    this.failed.set(id, message);
+    this.draw();
+  }
+
+  async act(id, verb, words, body) {
+    if (this.busy.has(id)) return;
+    this.busy.set(id, words);
+    this.failed.delete(id);
+    this.draw();
+    try {
+      await call("POST", this.path(id, verb), body);
+    } catch (e) {
+      if (e instanceof SignedOut) return show(false);
+      this.failed.set(id, why(e));
+    } finally {
+      this.busy.delete(id);
+    }
+    this.draw();
+    this.refresh();
+  }
+
+  async remove() {
+    const text = "Its VMs are not touched. The key this Atrium has for it is deleted here; revoke it on that Mac too if nothing else uses it.";
+    if (!(await ask(`Remove ${this.server.name}?`, text, "Remove", false))) return;
+    try {
+      await call("DELETE", `/api/servers/${this.server.id}`);
+      sites = sites.filter((s) => s !== this);
+      this.end();
+    } catch (e) {
+      if (e instanceof SignedOut) return show(false);
+      this.part(".offline").textContent = why(e);
+      this.part(".offline").hidden = false;
+    }
   }
 }
 
-async function refresh() {
-  clearTimeout(timer);
-  const mine = ++asking;
+// Show this Mac and the servers added to it, if the browser is signed in.
+async function begin() {
   try {
-    const answer = await call("GET", "/api/vms");
-    if (mine !== asking) return;
-    latest = answer.vms;
-    $("server").textContent = answer.server;
-    document.title = `${answer.server} – Atrium`;
-    $("offline").hidden = true;
-    $("empty").hidden = latest.length > 0;
-    if ($("center").hidden) show(true);
-    draw();
-  } catch (e) {
-    if (mine !== asking) return;
-    if (e instanceof SignedOut) return show(false);
-    $("offline").textContent = `Not up to date: ${e instanceof TypeError ? "the server does not answer." : e.message}`;
-    $("offline").hidden = false;
-    $("center").hidden = false;
-    $("sign-in").hidden = true;
-  }
-  timer = setTimeout(refresh, REFRESH_MS);
-}
-
-async function act(vm, verb, words, body) {
-  if (busy.has(vm.id)) return;
-  busy.set(vm.id, words);
-  failed.delete(vm.id);
-  draw();
-  try {
-    await call("POST", `/api/vms/${encodeURIComponent(vm.id)}/${verb}`, body);
+    const servers = await call("GET", "/api/servers");
+    for (const site of sites) site.end();
+    show(true);
+    sites = [null, ...servers].map((server) => new Site(server));
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
-    failed.set(vm.id, e.message);
-  } finally {
-    busy.delete(vm.id);
+    $("sign-in").hidden = false;
+    $("sign-in-error").textContent = why(e);
   }
-  refresh();
 }
 
 function ask(title, text, yes, danger) {
@@ -170,7 +237,7 @@ function ask(title, text, yes, danger) {
   });
 }
 
-// The Settings dialog: the VM it is for, and its settings as last read.
+// The Settings dialog: the site and id of the VM it is for, and its settings as last read.
 let editing = null;
 let shown = null;
 
@@ -182,17 +249,16 @@ const NOTES = {
   nothing: "This VM is running. Stop it to change its settings.",
 };
 
-async function openSettings(vm) {
+async function openSettings(site, vm) {
   try {
-    const answer = await call("GET", `/api/vms/${encodeURIComponent(vm.id)}/settings`);
-    editing = vm.id;
+    const answer = await call("GET", site.path(vm.id, "settings"));
+    editing = { site, id: vm.id };
     take(answer, true);
     $("settings-error").textContent = "";
     if (!$("settings").open) $("settings").showModal();
   } catch (e) {
     if (e instanceof SignedOut) return show(false);
-    failed.set(vm.id, e.message);
-    draw();
+    site.fail(vm.id, why(e));
   }
 }
 
@@ -276,12 +342,12 @@ function cdromRow(cdrom, index) {
 
 // Make one change to the VM the dialog is for. Answers whether it was made.
 async function change(what) {
-  const id = editing;
+  const mine = editing;
   $("settings-error").textContent = "";
   $("saved").textContent = "";
   for (const at of $("settings").querySelectorAll("input, select, button")) at.disabled = true;
   $("settings-close").disabled = false;
-  const path = `/api/vms/${encodeURIComponent(id)}/settings`;
+  const path = mine.site.path(mine.id, "settings");
   let error = null;
   let answer = null;
   try {
@@ -292,14 +358,14 @@ async function change(what) {
     answer = await call("GET", path).catch(() => null);
   }
   if (error instanceof SignedOut) return show(false), false;
-  if (editing !== id) return false;
+  if (editing !== mine) return false;
   if (answer) take(answer, what.do === "set" && !error);
   else allow();
   if (error) {
-    $("settings-error").textContent = error instanceof TypeError ? "The server does not answer." : error.message;
+    $("settings-error").textContent = why(error);
     $("settings-error").scrollIntoView({ block: "nearest" });
   }
-  refresh();
+  mine.site.refresh();
   return error === null;
 }
 
@@ -327,22 +393,63 @@ for (const kind of ["disk", "cdrom"]) {
   };
 }
 
+// Adding a server: first its fingerprint, for the user to compare, then the key.
+let looked = null;
+
+function compare(found) {
+  looked = found;
+  $("adding-compare").hidden = !found;
+  $("adding-fingerprint").textContent = found ? found.fingerprint : "";
+  $("adding-go").textContent = found ? "They Match: Add" : "Continue";
+}
+
+$("add-server").onclick = () => {
+  $("adding-form").reset();
+  $("adding-error").textContent = "";
+  compare(null);
+  $("adding").showModal();
+};
+$("adding-cancel").onclick = () => $("adding").close();
+$("adding").addEventListener("close", () => ($("adding-key").value = ""));
+$("adding-address").oninput = () => compare(null);
+
+$("adding-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("adding-error").textContent = "";
+  $("adding-go").disabled = true;
+  try {
+    if (!looked) {
+      const address = $("adding-address").value;
+      const found = await call("POST", "/api/servers/look", { address });
+      if ($("adding-address").value === address) compare(found);
+    } else {
+      const server = await call("POST", "/api/servers", { ...looked, key: $("adding-key").value });
+      sites.push(new Site(server));
+      $("adding").close();
+    }
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("adding-error").textContent = why(e);
+  } finally {
+    $("adding-go").disabled = false;
+  }
+};
+
 $("sign-in-form").onsubmit = async (event) => {
   event.preventDefault();
   $("sign-in-error").textContent = "";
   try {
     await call("POST", "/api/session", { key: $("key").value });
     $("key").value = "";
-    refresh();
+    begin();
   } catch (e) {
-    $("sign-in-error").textContent = e instanceof TypeError ? "The server does not answer." : e.message;
+    $("sign-in-error").textContent = why(e);
   }
 };
 
 $("sign-out").onclick = async () => {
   await call("DELETE", "/api/session").catch(() => {});
-  asking++;
   show(false);
 };
 
-refresh();
+begin();

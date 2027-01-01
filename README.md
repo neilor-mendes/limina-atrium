@@ -56,6 +56,24 @@ most routers can reserve one. macOS may ask whether Atrium may accept connection
 Mac's address on it. Don't forward a port on the router to Atrium: whoever gets hold of a key, or
 of a fault in Atrium, would have your VMs, and a root shell in them through the console.
 
+## Several servers on one page
+
+Open Atrium on the Mac you use and choose **Add Server…**, with the address of another Mac's Atrium
+(started with `--listen`) and a key made there for this one:
+
+```sh
+atrium key create my-laptop     # on the other Mac
+atrium fingerprint              # there too, to compare with what the page shows
+```
+
+The browser talks only to the Atrium it opened, which passes requests on. It knows each server by
+the fingerprint you compared, and does not send the key to one that shows another.
+
+- The other servers' keys are in this Mac's login keychain, and never go to the browser. macOS may
+  ask whether Atrium may read them, above all after it was built again.
+- Whoever can sign in to this Atrium can use every server added to it.
+- The list is in `servers.toml` beside the keys. Servers added to another Atrium are not shown.
+
 ## API
 
 `Authorization: Bearer <key>`. Errors are `{"error": "…"}`.
@@ -68,6 +86,11 @@ of a fault in Atrium, would have your VMs, and a root shell in them through the 
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | make one change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
+| `GET`, `POST /api/servers`, `DELETE /api/servers/{id}` | the servers added to this one |
+| `POST /api/servers/look` | the fingerprint an `address` shows, without sending a key |
+| `/api/servers/{id}/vms…` | as `/api/vms…`, on that server |
+
+A server that cannot be used answers 502, with why.
 
 A change names the `revision` it was made to, and is refused with 409 if the VM's definition is
 another by then:
@@ -122,6 +145,7 @@ live and whether typing is on.
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
   ones, the certificate, and the HTTP side.
+- `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
 - `web/`: the page, plain files built into the program. The terminal is
   [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
@@ -130,8 +154,7 @@ live and whether typing is on.
 
 ## Next
 
-1. Several servers in one page.
-2. A trial of the VM's screen in the browser, measured before it is built on.
+1. A trial of the VM's screen in the browser, measured before it is built on.
 
 ## License
 

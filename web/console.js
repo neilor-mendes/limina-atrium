@@ -2,7 +2,10 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const id = new URLSearchParams(location.search).get("vm") || "";
+const query = new URLSearchParams(location.search);
+const server = query.get("server");
+const base = server ? `/api/servers/${encodeURIComponent(server)}/vms` : "/api/vms";
+const path = `${base}/${encodeURIComponent(query.get("vm") || "")}/console`;
 const RETRY_MS = 2000;
 
 // 80 by 24 is what a guest takes a serial line for: it has no way to be told another size.
@@ -35,7 +38,7 @@ function say(status) {
 }
 
 function connect() {
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/vms/${encodeURIComponent(id)}/console`);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`);
   socket.binaryType = "arraybuffer";
   socket.onmessage = ({ data }) => (typeof data === "string" ? say(JSON.parse(data)) : term.write(new Uint8Array(data)));
   socket.onclose = async () => {
@@ -44,7 +47,7 @@ function connect() {
     $("typing").disabled = true;
     $("typing").textContent = "Allow Typing…";
     // A WebSocket does not say why it was refused; the list does.
-    const answer = await fetch("/api/vms").catch(() => null);
+    const answer = await fetch(base).catch(() => null);
     if (answer?.status === 401) {
       const link = document.createElement("a");
       link.href = "/";
@@ -52,7 +55,8 @@ function connect() {
       $("status").replaceChildren("Signed out. ", link, " and reload this page.");
       return;
     }
-    $("status").textContent = "The server does not answer. Trying again…";
+    const said = answer && !answer.ok ? (await answer.json().catch(() => ({}))).error : null;
+    $("status").textContent = `${said || "The server does not answer."} Trying again…`;
     setTimeout(() => {
       term.reset();
       connect();

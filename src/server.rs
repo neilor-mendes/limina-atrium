@@ -20,7 +20,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, Sta
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -28,6 +28,7 @@ use crate::console::{self, Levers};
 use crate::control::{Control, Refusal};
 use crate::keys::{self, Key, Keys};
 use crate::limina::Vm;
+use crate::servers::{self, Servers};
 use crate::settings::{Change, Settings};
 use crate::tries::Tries;
 
@@ -86,6 +87,7 @@ struct Session {
 pub struct Shared {
     pub control: Control,
     pub keys: Keys,
+    pub servers: Servers,
     /// What this Mac is called, for the page to say which one it shows.
     pub name: String,
     pub levers: Levers,
@@ -97,10 +99,11 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(control: Control, keys: Keys, name: String) -> App {
+    pub fn new(control: Control, keys: Keys, servers: Servers, name: String) -> App {
         Arc::new(Self {
             control,
             keys,
+            servers,
             name,
             levers: Levers::default(),
             sessions: Mutex::default(),
@@ -152,7 +155,7 @@ fn sender(request: &axum::http::Extensions) -> IpAddr {
     from.map_or(Ipv4Addr::LOCALHOST.into(), |c| c.0.ip())
 }
 
-struct Failure(StatusCode, String);
+pub struct Failure(pub StatusCode, pub String);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -193,6 +196,14 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/settings", get(settings).post(change))
+        .route("/api/servers", get(servers::list).post(servers::add))
+        .route("/api/servers/look", post(servers::look))
+        .route("/api/servers/{id}", delete(servers::remove))
+        .route("/api/servers/{id}/vms", get(servers::pass))
+        .route(
+            "/api/servers/{id}/vms/{*rest}",
+            get(servers::pass).post(servers::pass),
+        )
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
         .route(
@@ -460,7 +471,8 @@ mod tests {
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
         let key = keys.create("test").unwrap();
-        let app = Shared::new(fake(dir.path()), keys, "mac".into());
+        let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
+        let app = Shared::new(fake(dir.path()), keys, servers, "mac".into());
         Site { dir, app, key }
     }
 
@@ -504,6 +516,12 @@ mod tests {
             ("POST", "/api/vms/u/start"),
             ("POST", "/api/vms/u/stop"),
             ("GET", "/api/vms/u/settings"),
+            ("GET", "/api/servers"),
+            ("POST", "/api/servers"),
+            ("POST", "/api/servers/look"),
+            ("DELETE", "/api/servers/x"),
+            ("GET", "/api/servers/x/vms"),
+            ("POST", "/api/servers/x/vms/u/start"),
             ("POST", "/api/vms/u/settings"),
         ] {
             for headers in [

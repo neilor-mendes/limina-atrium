@@ -322,7 +322,7 @@ impl Drop for Typing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::control::tests::fake;
     use crate::keys::Keys;
@@ -338,14 +338,14 @@ mod tests {
     >;
 
     /// A supervisor's two sockets, with a guest that says back what it is typed.
-    struct Supervisor {
+    pub(crate) struct Supervisor {
         pid: i32,
-        lever: Arc<AtomicBool>,
+        pub(crate) lever: Arc<AtomicBool>,
         lock: Option<std::fs::File>,
     }
 
     impl Supervisor {
-        fn start(bundle: &Path) -> Self {
+        pub(crate) fn start(bundle: &Path) -> Self {
             // Above any pid macOS gives out.
             static NEXT: AtomicI32 = AtomicI32::new(0);
             let own = i32::try_from(std::process::id()).unwrap();
@@ -436,7 +436,11 @@ mod tests {
         let key = keys.create("test").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = Shared::new(fake(dir.path()), keys, "mac".into());
+        let servers = crate::servers::Servers::at(
+            dir.path().join("servers.toml"),
+            crate::servers::Secrets::Memory,
+        );
+        let app = Shared::new(fake(dir.path()), keys, servers, "mac".into());
         let router = crate::server::router(app.clone(), crate::server::Door::loopback(port));
         tokio::spawn(async move { axum::serve(listener, router).await });
         Site {
@@ -467,7 +471,11 @@ mod tests {
     }
 
     /// Read until a status, or bytes, that `is` it.
-    async fn until(ws: &mut Client, what: &str, is: impl Fn(&str, &serde_json::Value) -> bool) {
+    pub(crate) async fn until(
+        ws: &mut Client,
+        what: &str,
+        is: impl Fn(&str, &serde_json::Value) -> bool,
+    ) {
         let mut bytes = String::new();
         let mut status = serde_json::Value::Null;
         let look = async {
@@ -486,7 +494,7 @@ mod tests {
         }
     }
 
-    async fn soon(what: &str, is: impl Fn() -> bool) {
+    pub(crate) async fn soon(what: &str, is: impl Fn() -> bool) {
         for _ in 0..200 {
             if is() {
                 return;
