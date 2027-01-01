@@ -10,7 +10,6 @@ term.open($("screen"));
 $("settings").href = vm.page("hardware");
 $("to-serial").href = vm.page("hardware", "serial");
 
-const expanded = () => document.body.classList.contains("expanded");
 // Nothing but the terminal, for the picture of it in a VM's summary.
 const preview = new URLSearchParams(location.search).has("preview");
 if (preview) document.body.classList.add("preview");
@@ -36,29 +35,10 @@ function fit() {
 addEventListener("resize", fit);
 fit();
 
-// Expanded, the console has the whole page, and its buttons are over its corner only while the
-// pointer moves.
-let still = null;
-function stir() {
-  document.body.classList.remove("still");
-  clearTimeout(still);
-  still = setTimeout(() => document.body.classList.add("still"), 2500);
-}
-addEventListener("pointermove", stir);
-addEventListener("pointerdown", stir);
-
-function expand(on) {
-  document.body.classList.toggle("expanded", on);
-  // As a tab, it has to come out over the page it is in.
-  window.frameElement?.classList.toggle("over-all", on);
-  $("expand").textContent = on ? "Collapse" : "Expand";
+expander($("expand"), () => typing, (on) => {
   fit();
-  stir();
   if (on || typing) term.focus();
-}
-$("expand").onclick = () => expand(!expanded());
-// While typing, Escape is the guest's.
-addEventListener("keydown", (e) => e.key === "Escape" && expanded() && !typing && !document.querySelector("dialog[open]") && expand(false), true);
+});
 
 const bytes = new TextEncoder();
 let socket = null;

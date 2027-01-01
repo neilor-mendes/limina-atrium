@@ -313,6 +313,10 @@ and mouse. A VM without a window has a display only with **Screen** on under Dis
 limina that knows `offscreen` under `[display]`: limina's own releases do not yet, and start such a
 VM without one.
 
+**Expand** gives the screen the whole browser page, and scales the picture to fit. **Collapse**, or
+Escape while you only watch, ends it. While the VM has your keyboard and mouse the buttons stay out
+of its way: move the pointer to the top edge of the page for them.
+
 It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
 at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
 the `input-inject` lever, which other programs you run can use too while it is on). Measured with

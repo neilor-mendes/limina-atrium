@@ -174,6 +174,33 @@ function ask(title, text, yes, { danger = false, other = "" } = {}) {
   });
 }
 
+const expanded = () => document.body.classList.contains("expanded");
+
+// Have the button give the page's console or screen the whole browser page, and take it back. Its
+// bar is over it then only while the pointer moves. `isGuests` says whether keys and clicks go to
+// the VM: Escape is the VM's then. `covers` says whether the bar would be in the way of an event.
+function expander(button, isGuests, changed, covers = () => false) {
+  let still = null;
+  const stir = (event) => {
+    if (event && covers(event)) return;
+    document.body.classList.remove("still");
+    clearTimeout(still);
+    still = setTimeout(() => document.body.classList.add("still"), 2500);
+  };
+  const expand = (on) => {
+    document.body.classList.toggle("expanded", on);
+    // As a tab, it has to come out over the page it is in.
+    window.frameElement?.classList.toggle("over-all", on);
+    button.textContent = on ? "Collapse" : "Expand";
+    changed(on);
+    stir();
+  };
+  addEventListener("pointermove", stir);
+  addEventListener("pointerdown", stir);
+  button.onclick = () => expand(!expanded());
+  addEventListener("keydown", (e) => e.key === "Escape" && expanded() && !isGuests() && !document.querySelector("dialog[open]") && expand(false), true);
+}
+
 // On a page about one VM: offer to start it with `button` for as long as it is at rest. `isLive`
 // says when the page shows it running, and `failed` is told why a start was refused.
 function offerStart(button, isLive, failed) {
