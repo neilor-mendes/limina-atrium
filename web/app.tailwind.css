@@ -190,7 +190,7 @@
   .bar, .under { @apply hidden; }
 }
 
-/* The console over the whole page. Its bar is a few buttons in the corner, which go while the pointer
+/* The console or the screen over the whole page. Its bar is a few buttons in the corner, which go while the pointer
    is still, and stay, with the reason, while there is nothing live to look at. */
 .expanded {
   .bar { @apply fixed top-2 right-2 z-10 max-w-[calc(100vw-16px)] rounded-card border border-line py-2 transition-opacity; }
@@ -200,5 +200,12 @@
 :is(.framed, .preview, .expanded) {
   #room { @apply bg-glass p-0; }
   #screen { @apply rounded-none p-0; }
+}
+.expanded {
+  #stage { @apply bg-glass; }
+  #glass { @apply inset-0 max-h-none max-w-none; }
+  /* Its corners are where a desktop has its menus. */
+  &:has(#stage) .bar { @apply right-auto left-1/2 -translate-x-1/2; }
+  &:has(#stage) .bar:hover { @apply pointer-events-auto opacity-100; }
 }
 .over-all { @apply fixed inset-0 z-50 h-full w-full; }

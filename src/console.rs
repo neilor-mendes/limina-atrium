@@ -472,6 +472,7 @@ pub(crate) mod tests {
             servers,
             tasks,
             crate::login::Chosen::at(dir.path().join("login.toml")),
+            crate::backups::Backups::at(dir.path().join("backups.toml")),
             "mac".into(),
         );
         let router = crate::server::router(app.clone(), crate::server::Door::loopback(port));

@@ -57,6 +57,21 @@ function moved() {
   place = null;
 }
 
+// Expanded, the picture is as large as there is room for; else it is never larger than it is.
+function fit() {
+  const scale = expanded() && glass.width ? Math.min(innerWidth / glass.width, innerHeight / glass.height) : 0;
+  glass.style.width = scale ? `${glass.width * scale}px` : "";
+  glass.style.height = scale ? `${glass.height * scale}px` : "";
+}
+addEventListener("resize", fit);
+// What is at the top of the guest's screen has to be within reach while the mouse is the guest's, so
+// the bar then comes only to a pointer at the very edge, and stays while it is on it.
+const EDGE = 3;
+expander($("expand"), () => control, () => {
+  fit();
+  if (control) glass.focus({ preventScroll: true });
+}, (event) => control && !event.target.closest(".bar") && (event.clientY > EDGE || event.buttons > 0));
+
 const BUTTONS = ["left", "middle", "right"];
 glass.onpointermove = (event) => control && move(event);
 glass.onpointerdown = (event) => {
@@ -106,6 +121,7 @@ function say(status) {
   }
   const turned = live !== status.live;
   live = status.live;
+  document.body.classList.toggle("live", live);
   if (turned) look();
   const now = !status.live ? "Not running" : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
   $("status").textContent = status.note && status.live ? `${now} ${status.note}` : now;
@@ -123,6 +139,7 @@ async function draw(png) {
     if (glass.width !== picture.width || glass.height !== picture.height) {
       glass.width = picture.width;
       glass.height = picture.height;
+      fit();
     }
     glass.getContext("2d").drawImage(picture, 0, 0);
     picture.close();

@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::access::{self, ROLE, Role, Who};
+use crate::backups::{self, Backups};
 use crate::console::{self, Levers};
 use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
 use crate::keys::{self, Key, Keys};
@@ -101,6 +102,7 @@ pub struct Shared {
     pub tasks: Tasks,
     /// The VMs to start at login.
     pub chosen: Chosen,
+    pub backups: Backups,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
@@ -117,6 +119,7 @@ impl Shared {
         servers: Servers,
         tasks: Tasks,
         chosen: Chosen,
+        backups: Backups,
         name: String,
     ) -> App {
         Arc::new(Self {
@@ -127,6 +130,7 @@ impl Shared {
             levers: Levers::default(),
             tasks,
             chosen,
+            backups,
             at_login: AtomicBool::new(false),
             sessions: Mutex::default(),
             tries: Tries::default(),
@@ -190,6 +194,7 @@ fn sender(request: &axum::http::Extensions) -> IpAddr {
     from.map_or(Ipv4Addr::LOCALHOST.into(), |c| c.0.ip())
 }
 
+#[derive(Debug)]
 pub struct Failure(pub StatusCode, pub String);
 
 impl IntoResponse for Failure {
@@ -236,6 +241,21 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
         .route("/api/vms/{id}/login", get(login).post(set_login))
+        .route("/api/vms/{id}/backups", get(backups::show))
+        .route("/api/vms/{id}/backups/schedule", post(backups::set))
+        .route("/api/vms/{id}/backups/end", post(backups::end))
+        .route(
+            "/api/vms/{id}/backups/now",
+            get(backups::how_it_goes).post(backups::make_now),
+        )
+        .route(
+            "/api/vms/{id}/backups/{backup}/restore",
+            post(backups::go_back),
+        )
+        .route(
+            "/api/vms/{id}/backups/{backup}/delete",
+            post(backups::remove),
+        )
         .route("/api/vms/{id}/snapshots", get(snapshots).post(snapshot))
         .route("/api/vms/{id}/snapshots/{snapshot}/restore", post(go_back))
         .route(
@@ -521,7 +541,7 @@ struct Listing {
 }
 
 /// Run `f`, which waits on files, sockets and commands, off the threads that serve requests.
-async fn blocking<T: Send + 'static, E: Into<Failure> + Send + 'static>(
+pub async fn blocking<T: Send + 'static, E: Into<Failure> + Send + 'static>(
     app: App,
     f: impl FnOnce(&Control) -> Result<T, E> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -792,7 +812,15 @@ mod tests {
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
         let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
         let chosen = Chosen::at(dir.path().join("login.toml"));
-        let app = Shared::new(fake(dir.path()), keys, servers, tasks, chosen, "mac".into());
+        let app = Shared::new(
+            fake(dir.path()),
+            keys,
+            servers,
+            tasks,
+            chosen,
+            Backups::at(dir.path().join("backups.toml")),
+            "mac".into(),
+        );
         Site { dir, app, key }
     }
 
@@ -857,6 +885,13 @@ mod tests {
             ("POST", "/api/vms/no/agree", Role::Administrator),
             ("GET", "/api/vms/u/snapshots", Role::Viewer),
             ("GET", "/api/vms/u/login", Role::Viewer),
+            ("GET", "/api/vms/u/backups", Role::Viewer),
+            ("GET", "/api/vms/no/backups/now", Role::Viewer),
+            ("POST", "/api/vms/no/backups/now", Role::Operator),
+            ("POST", "/api/vms/no/backups/schedule", Role::Administrator),
+            ("POST", "/api/vms/no/backups/end", Role::Administrator),
+            ("POST", "/api/vms/no/backups/b/restore", Role::Administrator),
+            ("POST", "/api/vms/no/backups/b/delete", Role::Administrator),
             ("POST", "/api/vms/no/login", Role::Administrator),
             ("POST", "/api/vms/no/snapshots", Role::Operator),
             (

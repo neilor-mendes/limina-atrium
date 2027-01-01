@@ -95,6 +95,38 @@
     </div>
   </form>
 </dialog>
+<dialog id="planning" class="dialog max-w-lg" aria-labelledby="planning-title">
+  <h2 id="planning-title" class="text-heading wrap-anywhere"></h2>
+  <form id="planning-form" class="form mt-4 grid gap-4">
+    <div class="grid gap-4 sm:grid-cols-3">
+      <div class="grid content-start gap-1">
+        <label class="label" for="planning-every">Every</label>
+        <select class="field" id="planning-every">
+          <option value="">Day</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option>
+        </select>
+      </div>
+      <div class="grid content-start gap-1">
+        <label class="label" for="planning-at">At</label>
+        <input class="field" id="planning-at" type="time" required>
+      </div>
+      <div class="grid content-start gap-1">
+        <label class="label" for="planning-keep">Keep the newest</label>
+        <input class="field" id="planning-keep" type="number" min="1" max="365" required>
+      </div>
+    </div>
+    <div class="grid gap-1">
+      <label class="label" id="planning-folder-label" for="planning-folder"></label>
+      <input class="field" id="planning-folder" required placeholder="/Volumes/Backup/VMs" autocomplete="off" spellcheck="false" aria-describedby="planning-hint">
+      <p id="planning-hint" class="hint">It has to be there already. On another disk, backups outlive this one. Each takes as much room as the VM's disks do.</p>
+    </div>
+    <div class="banner flex gap-3"><span data-icon="alert" class="mt-1 text-warning"></span><div class="min-w-0"><p class="font-semibold">The VM is shut down for each backup</p><p id="planning-shutdown" class="wrap-anywhere"></p></div></div>
+    <p id="planning-error" class="problem" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="planning-cancel" class="btn">Cancel</button>
+      <button id="planning-go" class="btn btn-primary">Schedule…</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="keying" class="dialog max-w-md" aria-labelledby="keying-title">
   <h2 id="keying-title" class="text-heading wrap-anywhere"></h2>
   <form id="keying-form" class="form mt-4 grid gap-4">

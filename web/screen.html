@@ -19,9 +19,10 @@
   <div class="flex gap-2">
     <a id="settings" class="alone btn">Hardware</a>
     <button id="control" class="btn" disabled>Use Keyboard and Mouse…</button>
+    <button id="expand" class="btn">Expand</button>
   </div>
 </header>
-<main class="relative min-h-0 flex-1">
+<main id="stage" class="relative min-h-0 flex-1">
   <canvas id="glass" class="absolute inset-4 m-auto max-h-[calc(100%-32px)] max-w-[calc(100%-32px)] touch-none bg-glass" tabindex="0" aria-label="The VM's screen" width="0" height="0" hidden></canvas>
   <div id="off" class="grid h-full place-items-center p-4" hidden>
     <div class="card grid max-w-md justify-items-center gap-2 p-8 text-center">

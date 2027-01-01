@@ -38,7 +38,7 @@ Each key has a role:
 | | |
 |---|---|
 | viewer | sees every VM, its settings, its console and its screen, and changes nothing |
-| operator | also starts, stops and suspends VMs, takes snapshots of them, and types and clicks in them |
+| operator | also starts, stops and suspends VMs, takes snapshots of them, makes a backup that is set up, and types and clicks in them |
 | administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
 
 One made in a terminal is an administrator's unless told otherwise, as are those from before there
@@ -132,6 +132,11 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
+| `GET /api/vms/{id}/backups` | its schedule, its backups, newest first, and what one being made is at |
+| `POST /api/vms/{id}/backups/schedule` | body `{"weekday": 6, "hour": 2, "minute": 0, "keep": 7, "folder": "/Volumes/Backup", "shut_down": true}`; 0 is Sunday, and without `weekday` it is every day |
+| `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
+| `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
+| `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
 | `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
 | `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
@@ -235,6 +240,28 @@ are on the same disk: they are no backup. A suspended VM has to be resumed and s
 that writes to a disk outside its folder cannot have any, and a CD-ROM is attached again as it was
 but is not copied.
 
+## Backups
+
+**Backups**, on a VM's page, copies what a snapshot has to another folder, as on another disk, every
+day or on a day of the week, and keeps the newest of them. Only an administrator schedules them, goes
+back to one or deletes one; an operator can make one with **Back Up Now**.
+
+- **A VM that is running is shut down for it**, and started again. Atrium asks whoever schedules it to
+  agree to that, and a request without `"shut_down": true` is refused. On a disk with APFS the VM is
+  off only for the shutdown and the start: its files are cloned within its folder, and copied to the
+  backup folder once it is up again. One that was off stays off.
+- One that has not shut down after five minutes is not forced to. It is left as it is, and the backup
+  fails.
+- A suspended VM is not backed up.
+- Atrium has to be running at the time, and the Mac awake. If either comes more than half an hour
+  late, a VM in use by then is not shut down, and that backup is left out. One that is off is backed up.
+- The folder has to be there already, so that nothing is written where a disk is not connected.
+- What came of each is in **Recent tasks**, and why the last failed is on the page.
+
+Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM back whose folder is
+gone, copy `files` to limina's library as `<name>.liminavm`. Schedules are in `backups.toml`, beside
+the keys.
+
 ## Deleting VMs
 
 **Move to Trash**, in Options, deletes a stopped VM with the disks in its folder. Put it back from
@@ -313,6 +340,10 @@ and mouse. A VM without a window has a display only with **Screen** on under Dis
 limina that knows `offscreen` under `[display]`: limina's own releases do not yet, and start such a
 VM without one.
 
+**Expand** gives the screen the whole browser page, and scales the picture to fit. **Collapse**, or
+Escape while you only watch, ends it. While the VM has your keyboard and mouse the buttons stay out
+of its way: move the pointer to the top edge of the page for them.
+
 It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
 at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
 the `input-inject` lever, which other programs you run can use too while it is on). Measured with
@@ -342,6 +373,7 @@ not reach the guest.
   ones, the certificate, and the HTTP side.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
+- `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.

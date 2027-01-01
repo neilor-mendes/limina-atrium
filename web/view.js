@@ -344,6 +344,35 @@ function snapshotsOf(site, vm, { list, error }) {
     h("p", { class: "hint", "data-key": "about" }, "A snapshot has the disks in the VM's folder, its settings, TPM and firmware variables. It takes little room at first, and more as the VM changes. It is on the same Mac as the VM and goes to the Trash with it, so it is no backup.")];
 }
 
+const clockOf = ({ hour, minute }) => `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+const everyOf = (plan) => `every ${plan.weekday === undefined || plan.weekday === null ? "day" : DAYS[plan.weekday]} at ${clockOf(plan)}`;
+const dateOf = (when) => new Date(when).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// A VM's backups. `list` is what its server answers: the schedule, those there are, and what one
+// being made is at.
+function backupsOf(site, vm, { list, error }) {
+  const about = { "data-vm": named(site, vm) };
+  const busy = site.busy.has(vm.id) || Boolean(site.offline) || Boolean(list?.doing !== null && list);
+  const wrong = error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "backups wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, error));
+  if (!list) return [wrong || loading("backups")];
+  const { schedule: plan, backups, away, doing } = list;
+  const off = vm.state === "stopped" && !busy;
+  const failed = plan?.error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "last failed" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, `The last backup failed: ${plan.error}`));
+  const gone = away && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "away" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, `${plan.folder} is not there now. Connect the disk it is on.`));
+  return [wrong, failed, gone,
+    h("section", { class: "panel", "data-key": "plan" },
+      h("div", { class: "flex flex-wrap items-center gap-2 border-b border-line p-2" },
+        canMake(vm) && button(plan ? "Change Schedule…" : "Schedule Backups…", plan ? "" : "plus", "", { "data-do": "plan", ...about, disabled: busy }),
+        plan && canUse(vm) && button(isUp(vm) ? "Back Up Now…" : "Back Up Now", "", "", { "data-do": "back-up", ...about, disabled: busy || away }),
+        plan && canMake(vm) && button("Turn Off…", "", "btn-danger", { "data-do": "end-backups", ...about, disabled: busy }),
+        doing !== null && stateOf("busy", doing || "Backing up")),
+      plan ? facts([["When", everyOf(plan).replace("e", "E")], ["Next", dateOf(plan.next * 1000)], ["If running", "Shut down, copied and started again"], ["Keeps", plan.keep === 1 ? "The newest" : `The newest ${plan.keep}`], ["Folder", plan.into]]) : h("p", { class: "p-4 text-muted" }, `${vm.name} is not backed up.`)),
+    plan && h("section", { class: "panel", "data-key": "backups" }, backups.length ? table(["Backup of", h("span", { class: "sr-only" }, "Actions")], backups.map((one) => row(one.id, [dateOf(one.taken),
+      canMake(vm) && h("div", { class: "flex justify-end gap-2" }, button("Go Back…", "", "", { "data-do": "go-to-backup", ...about, "data-shot": one.id, disabled: !off, "aria-label": `Go back to ${dateOf(one.taken)}` }), button("Delete…", "", "btn-danger", { "data-do": "drop-backup", ...about, "data-shot": one.id, disabled: busy, "aria-label": `Delete the backup of ${dateOf(one.taken)}` }))])))
+      : h("p", { class: "p-4 text-muted" }, away ? "The backups cannot be listed now." : "There are none yet.")),
+    h("p", { class: "hint", "data-key": "about" }, `A backup has the disks in the VM's folder, its settings, TPM and firmware variables. Atrium has to be running on ${site.name} at the time, and the Mac awake. A VM in use more than half an hour after the time is not shut down late: that backup is left out.${vm.state === "stopped" ? "" : " Shut the VM down to go back to a backup."}`)];
+}
+
 function vmPage(site, vm, route, settings, over) {
   const key = named(site, vm);
   const [state, word, more] = doing(site, vm);
@@ -355,13 +384,14 @@ function vmPage(site, vm, route, settings, over) {
     !vm.problem && h("a", { class: "btn", href: pageOf(site, vm, "console") }, icon("term"), "Console"),
     button("Actions", "down", "", { "data-do": "menu", "data-vm": key, "aria-haspopup": "true" }),
   ];
-  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"], ["snapshots", "Snapshots"]] : [])];
+  const tabs = [["summary", "Summary"], ...(vm.id && !vm.problem ? [["console", "Console"], ["screen", "Screen"], ["hardware", "Hardware"], ["options", "Options"], ["snapshots", "Snapshots"], ["backups", "Backups"]] : [])];
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "summary";
   const top = head({ glyph: logo(vm.system, "size-5"), title: vm.name, state: stateOf(state, word), actions, tabs, tab, to: (t) => pageOf(site, vm, t) });
   const wrong = site.failed.get(vm.id) || vm.problem;
   const notes = [site.offline && offlineNote(site), wrong && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere whitespace-pre-wrap" }, wrong)), more && h("div", { class: "banner", "data-key": "more" }, `${more}.`)];
   const query = new URLSearchParams({ vm: vm.id, ...(site.server && { server: site.id }) });
   if (tab === "snapshots") return [top, scroll(`snapshots ${key}`, notes, snapshotsOf(site, vm, over.shots))];
+  if (tab === "backups") return [top, scroll(`backups ${key}`, notes, backupsOf(site, vm, over.shots))];
   if (tab !== "summary") {
     const page = tab === "hardware" || tab === "options" ? "settings" : tab;
     const src = `/${page}?${query}${page === "settings" ? `#${tab}${route.section ? `/${route.section}` : ""}` : ""}`;

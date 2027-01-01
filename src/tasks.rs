@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::access::Who;
+use crate::backups;
 use crate::server::{Failure, Shared};
 use crate::servers;
 
@@ -162,6 +163,26 @@ impl Tasks {
         });
     }
 
+    /// Do something Atrium does by itself, and record it. `does` answers why it failed.
+    pub fn carry_out(
+        &self,
+        who: &str,
+        what: &'static str,
+        vm: &str,
+        name: &str,
+        does: impl FnOnce(&dyn Fn(&str)) -> Option<String>,
+    ) {
+        let job = Job {
+            what,
+            server: None,
+            vm: Some(vm.into()),
+            name: name.into(),
+        };
+        let task = self.begin(who, &job, None);
+        let error = does(&|doing| self.say(task, doing));
+        self.end(task, error.as_deref());
+    }
+
     fn say(&self, id: i64, doing: &str) {
         let before = held(&self.doing).insert(id, doing.to_string());
         if before.as_deref() != Some(doing) {
@@ -266,6 +287,23 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
         ["vms", id, "snapshots"] if method == Method::POST => {
             ("Take snapshot", Some(id.to_string()))
+        }
+        ["vms", id, "backups", verb] if method == Method::POST => {
+            let what = match verb {
+                "schedule" => "Schedule backups",
+                "end" => "Turn off backups",
+                "now" => "Back up",
+                _ => return None,
+            };
+            (what, Some(id.to_string()))
+        }
+        ["vms", id, "backups", _, verb] if method == Method::POST => {
+            let what = match verb {
+                "restore" => "Go back to backup",
+                "delete" => "Delete backup",
+                _ => return None,
+            };
+            (what, Some(id.to_string()))
         }
         ["vms", id, "snapshots", _, verb] if method == Method::POST => {
             let what = match verb {
@@ -435,6 +473,18 @@ pub async fn record(
                 }
             }
             Job {
+                what: "Back up",
+                server,
+                vm: Some(vm),
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let long = Long::Backup(vm);
+                    let error = long.follow(&app, server.as_deref(), id).await;
+                    app.tasks.end(id, error.as_deref());
+                });
+            }
+            Job {
                 what: what @ ("Shut down" | "Suspend"),
                 server,
                 vm: Some(vm),
@@ -460,6 +510,8 @@ enum Long {
     /// A clone of the VM with this id.
     Clone(String),
     Making(String),
+    /// The backup being made of the VM with this id.
+    Backup(String),
 }
 
 impl Long {
@@ -474,6 +526,10 @@ impl Long {
                     app.control.making(token).map_err(why)?,
                 )?);
             }
+            (Self::Backup(id), None) => {
+                return Ok(serde_json::to_value(backups::look(app, id).map_err(why)?)?);
+            }
+            (Self::Backup(id), Some(_)) => format!("/api/vms/{id}/backups/now"),
             (Self::Clone(id), Some(_)) => format!("/api/vms/{id}/clone"),
             (Self::Making(token), Some(_)) => format!("/api/vms/new/{token}"),
         };
