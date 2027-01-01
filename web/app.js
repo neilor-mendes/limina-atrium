@@ -9,6 +9,8 @@ const RETRY_MS = 10000;
 const MEANS_MS = 30000;
 
 let sites = [];
+// The name and role of the key signed in with.
+let me = { name: "", role: "viewer" };
 const picked = new Set();
 const shut = new Set();
 let find = "";
@@ -23,6 +25,7 @@ function show(signedIn) {
   clearTimeout(tasksTimer);
   tasks = { revision: 0, list: [] };
   $("tasks").replaceChildren();
+  keys = { list: null, error: "", at: -Infinity };
   // With its tab, which may be typing into a VM.
   $("main").replaceChildren();
   $("key").focus();
@@ -37,6 +40,8 @@ class Site {
     this.name = server ? server.name : "This Mac";
     this.address = server ? server.address : "";
     this.vms = [];
+    this.role = "viewer";
+    this.ours = may(me.role, "administrator");
     this.ready = false;
     this.offline = "";
     this.mac = null;
@@ -67,7 +72,9 @@ class Site {
     try {
       const answer = await call("GET", this.base);
       if (mine !== this.asking) return;
-      this.vms = answer.vms;
+      // One from before roles does not say what it lets its key do.
+      this.role = answer.role || me.role;
+      this.vms = answer.vms.map((vm) => ({ ...vm, role: this.role }));
       this.name = answer.server;
       this.offline = "";
       this.ready = true;
@@ -99,7 +106,7 @@ class Site {
     draw();
     setTimeout(lookTasks, 150);
     try {
-      await call("POST", this.path(id, verb), body);
+      await (verb === "start" ? startVm((to) => this.path(id, to), this.role) : call("POST", this.path(id, verb), body));
     } catch (e) {
       if (e instanceof SignedOut) return show(false);
       this.failed.set(id, why(e));
@@ -138,6 +145,7 @@ function routeOf(hash) {
       return "";
     }
   });
+  if (kind === "keys") return { kind, tab: "" };
   if (kind === "server") return { kind, site: rest[0], tab: rest[1] || "summary" };
   if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] === "settings" ? "hardware" : rest[2] || "summary", section: rest[3] };
   return { kind: "all", tab: rest[0] === "vms" ? "vms" : "overview" };
@@ -250,6 +258,21 @@ function drawTasks() {
   })));
 }
 
+// The keys there are, looked at again now and then: a terminal can change them too.
+let keys = { list: null, error: "", at: -Infinity };
+async function lookKeys(now = false) {
+  if (!now && performance.now() - keys.at < 5000) return;
+  keys.at = performance.now();
+  try {
+    const list = await call("GET", "/api/keys");
+    keys = { ...keys, list, error: "" };
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    keys.error = why(e);
+  }
+  draw();
+}
+
 function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
@@ -263,6 +286,11 @@ function lookUsageOf(site) {
 
 function page() {
   if (route.kind === "all") return ["Atrium", allPage(sites, route, picked)];
+  if (route.kind === "keys") {
+    if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "Keys are managed with an administrator's.")];
+    lookKeys();
+    return ["Keys – Atrium", keysPage(keys.list, keys.error)];
+  }
   const site = siteOf(route.site);
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
   lookUsageOf(site);
@@ -279,6 +307,9 @@ function draw() {
   // A VM that is gone is not picked any more.
   const there = new Set(sites.flatMap((site) => site.vms.map((vm) => named(site, vm))));
   for (const key of picked) if (!there.has(key)) picked.delete(key);
+  $("new-vm").hidden = !sites.some((site) => may(site.role, "administrator"));
+  $("add-server").hidden = $("keys").hidden = !may(me.role, "administrator");
+  $("who").textContent = `${me.name} · ${roleName(me.role)}`;
   patch($("tree"), tree(sites, route, find, shut));
   const [title, inside] = page();
   document.title = title;
@@ -386,7 +417,7 @@ function showMenu(site, vm, place) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(vm.problem ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const [left, top] = place(menu);
   menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
@@ -425,6 +456,9 @@ const DO = {
   "suspend-picked": () => forPicked(suspend),
   span: (at) => ((span = at.dataset.span), draw()),
   "as-table": (at) => (tables.delete(at.dataset.chart) || tables.add(at.dataset.chart), draw()),
+  "new-key": () => openKeying(null),
+  "change-key": (at) => openKeying(keys.list.find((key) => key.name === at.dataset.name)),
+  "revoke-key": (at) => revoke(keys.list.find((key) => key.name === at.dataset.name)),
   tasks: () => {
     tasksOpen = !tasksOpen;
     localStorage.setItem("tasks", tasksOpen ? "open" : "shut");
@@ -443,6 +477,7 @@ $("center").addEventListener("click", (event) => {
 // Show this Mac and the servers added to it, if the browser is signed in.
 async function begin() {
   try {
+    me = await call("GET", "/api/me");
     const servers = await call("GET", "/api/servers");
     for (const site of sites) site.end();
     show(true);
@@ -461,7 +496,7 @@ let making = null;
 
 // On the server given, else the one the page is about.
 async function openMaking(site) {
-  const on = sites.filter((s) => s.ready && !s.offline);
+  const on = sites.filter((s) => s.ready && !s.offline && may(s.role, "administrator"));
   making = site || siteOf(route.site) || on[0];
   if (!on.includes(making)) making = on[0];
   if (!making) return;
@@ -647,14 +682,78 @@ $("adding-form").onsubmit = async (event) => {
   }
 };
 
-$("copy-command").onclick = async () => {
+// The dialog for a new key, or with one for its role. A new one is shown in it, once.
+let keying = null;
+function openKeying(key) {
+  keying = key;
+  $("keying-form").reset();
+  $("keying-form").hidden = false;
+  $("keying-made").hidden = true;
+  $("keying-error").textContent = "";
+  $("keying-title").textContent = key ? `Role of ${key.name}` : "New key";
+  $("keying-named").hidden = Boolean(key);
+  $("keying-name").required = !key;
+  $("keying-go").textContent = key ? "Change" : "Create";
+  $("keying-role").value = key ? key.role : "viewer";
+  $("keying-role").onchange();
+  $("keying-note").textContent = key ? `Browsers signed in with it have to sign in again${key.yours ? ", this one too" : ""}.` : "";
+  $("keying").showModal();
+}
+$("keying-role").replaceChildren(...ROLES.map((role, i) => new Option(ABOUT_ROLES[i][0], role)));
+$("keying-role").onchange = () => ($("keying-about").textContent = ABOUT_ROLES[ROLES.indexOf($("keying-role").value)][1]);
+$("keying-cancel").onclick = $("keying-done").onclick = () => $("keying").close();
+$("keying").addEventListener("close", () => ($("keying-secret").textContent = $("keying-copied").textContent = ""));
+$("keying-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("keying-error").textContent = "";
+  $("keying-go").disabled = true;
+  const role = $("keying-role").value;
   try {
-    await navigator.clipboard.writeText($("key-command").textContent);
-    $("copied").textContent = "Copied.";
-  } catch {
-    $("copied").textContent = "The browser did not allow copying: select the command instead.";
+    if (keying) {
+      await call("POST", "/api/keys/role", { name: keying.name, role });
+      $("keying").close();
+    } else {
+      const { key } = await call("POST", "/api/keys", { name: $("keying-name").value, role });
+      $("keying-title").textContent = "Your new key";
+      $("keying-secret").textContent = key;
+      $("keying-form").hidden = true;
+      $("keying-made").hidden = false;
+      $("keying-done").focus();
+    }
+    lookKeys(true);
+    lookTasks();
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("keying-error").textContent = why(e);
+  } finally {
+    $("keying-go").disabled = false;
   }
 };
+
+async function revoke(key) {
+  const text = `Nothing can sign in with it any more, and browsers that did are signed out${key.yours ? ", this one too" : ""}. This cannot be undone.`;
+  if (!(await ask(`Revoke ${key.name}?`, text, "Revoke", { danger: true }))) return;
+  try {
+    await call("POST", "/api/keys/revoke", { name: key.name });
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    keys.error = why(e);
+    return draw();
+  }
+  lookKeys(true);
+  lookTasks();
+}
+
+async function copy(from, said) {
+  try {
+    await navigator.clipboard.writeText($(from).textContent);
+    $(said).textContent = "Copied.";
+  } catch {
+    $(said).textContent = "The browser did not allow copying: select the text instead.";
+  }
+}
+$("copy-command").onclick = () => copy("key-command", "copied");
+$("keying-copy").onclick = () => copy("keying-secret", "keying-copied");
 
 $("sign-in-form").onsubmit = async (event) => {
   event.preventDefault();

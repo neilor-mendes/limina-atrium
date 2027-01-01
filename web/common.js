@@ -25,7 +25,41 @@ async function call(method, path, body) {
   const answer = await response.json().catch(() => ({}));
   if (response.ok) return answer;
   const message = answer.error || `The server answered ${response.status}.`;
-  throw response.status === 401 ? new SignedOut(message) : new Error(message);
+  throw response.status === 401 ? new SignedOut(message) : Object.assign(new Error(message), { asks: answer.asks, agree: answer.agree });
+}
+
+// What a key may do. The server decides; the page leaves out what would be refused.
+const ROLES = ["viewer", "operator", "administrator"];
+const may = (role, least) => ROLES.indexOf(role) >= ROLES.indexOf(least);
+// What it may do on the server that answered with this list. One from before roles does not say.
+const roleIn = async (list) => list.role || (await call("GET", "/api/me")).role;
+
+// Start a VM, whose requests are at `path`. One that needs agreement is asked about here, if the
+// key is an administrator's. What was agreed to is only what was shown.
+let asking = Promise.resolve();
+async function startVm(path, role) {
+  let refused;
+  try {
+    return await call("POST", path("start"));
+  } catch (e) {
+    if (!e.agree || !may(role, "administrator")) throw e;
+    refused = e;
+  }
+  for (;;) {
+    const [first, ...list] = refused.asks.split("\n");
+    const [name, about] = first.split(" needs your agreement to start. ");
+    const text = `${about}${list.map((line) => `\n${line.trim().replace(/\s{2,}/g, ": ")}`).join("")}\n\n“This Mac” is the one the VM is on. Agree only if you expected this: whoever uses the VM can then use it too. It is remembered for its next starts.`;
+    // One question at a time, when several VMs are started.
+    asking = asking.then(() => ask(`Start ${name}?`, text, "Agree and Start"));
+    if ((await asking) !== "yes") throw new Error("Not started: what it asks for was not agreed to.");
+    try {
+      return await call("POST", path("agree"), { agree: refused.agree });
+    } catch (e) {
+      // It asks for something else by now.
+      if (!e.agree) throw e;
+      refused = e;
+    }
+  }
 }
 
 // What failed, in words: the browser's own are about JavaScript.
@@ -57,6 +91,7 @@ const ICONS = {
   cpu: "M4.5 4.5h7v7h-7z M6.5 2v2.5 M9.5 2v2.5 M6.5 11.5V14 M9.5 11.5V14 M2 6.5h2.5 M2 9.5h2.5 M11.5 6.5H14 M11.5 9.5H14",
   disk: "M2.5 9.5h11v4h-11z M2.5 9.5l2-6h7l2 6 M11 11.5v.1",
   display: "M2 3h12v8H2z M6 13.5h4 M8 11v2.5",
+  key: "M5.5 7.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M7.7 8.3 13.5 2.5 M11 5l2 2",
   down: "M4 6.5 8 10.5l4-4",
   general: "M2.5 3.5h11v9h-11z M5 6.5h6 M5 9.5h4",
   mem: "M1.5 5h13v6h-13z M4.5 7v2 M7 7v2 M9.5 7v2 M12 7v2",
@@ -128,7 +163,7 @@ function ask(title, text, yes, { danger = false, other = "" } = {}) {
   button("", "Cancel", "").autofocus = true;
   if (other) button("other", other, "btn-danger");
   button("yes", yes, danger ? "btn-destroy" : "btn-primary");
-  dialog.append(heading, element("p", "mt-2 mb-6 text-muted", text), form);
+  dialog.append(heading, element("p", "mt-2 mb-6 wrap-anywhere whitespace-pre-wrap text-muted", text), form);
   document.body.append(dialog);
   dialog.showModal();
   return new Promise((done) => {
@@ -144,11 +179,14 @@ function ask(title, text, yes, { danger = false, other = "" } = {}) {
 function offerStart(button, isLive, failed) {
   const vm = here();
   let starting = false;
+  let role = "";
   const look = async () => {
     if (starting || isLive() !== false) return void (button.hidden = !starting);
     const answer = await call("GET", vm.list).catch(() => null);
     const state = answer?.vms.find((v) => v.id === vm.id)?.state;
     if (starting) return;
+    role = answer ? await roleIn(answer).catch(() => "") : "";
+    if (!may(role, "operator")) return void (button.hidden = true);
     button.hidden = isLive() !== false || (state !== "stopped" && state !== "suspended");
     button.textContent = state === "suspended" ? "Resume" : "Start";
   };
@@ -157,7 +195,7 @@ function offerStart(button, isLive, failed) {
     button.textContent = "Starting…";
     failed("");
     try {
-      await call("POST", vm.path("start"));
+      await startVm(vm.path, role);
     } catch (e) {
       failed(why(e));
     }
@@ -166,4 +204,11 @@ function offerStart(button, isLive, failed) {
   };
   setInterval(look, 2000);
   return look;
+}
+
+// Whether a console was refused since the server it is on cannot keep a viewer from typing.
+const ONLY_WATCHED = "Your key may only watch, and that server's Atrium is too old to let you do just that. It has to be updated there.";
+async function onlyWatched(answer) {
+  const list = answer?.ok && (await answer.json().catch(() => null));
+  return Boolean(list && !list.role && !may(await roleIn(list).catch(() => "operator"), "operator"));
 }

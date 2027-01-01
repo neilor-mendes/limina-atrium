@@ -23,6 +23,8 @@ The server does not start without a key, and nothing about the VMs is answered w
 ```sh
 atrium serve --create-key laptop   # make a key called laptop, then serve
 atrium key create phone            # make another; a running server takes it at once
+atrium key create tv --role viewer # one that may only look
+atrium key role phone operator     # another role; its browsers sign in again
 atrium key list
 atrium key revoke phone            # also signs out the browsers that used it
 ```
@@ -30,6 +32,19 @@ atrium key revoke phone            # also signs out the browsers that used it
 A key is shown when it is made and cannot be shown again: only its hash is kept, in
 `~/Library/Application Support/Limina Atrium/keys.toml` (`$ATRIUM_KEYS` overrides it), readable by
 you alone. A browser swaps the key for a cookie that lasts 12 hours, or until Atrium ends.
+
+Each key has a role:
+
+| | |
+|---|---|
+| viewer | sees every VM, its settings, its console and its screen, and changes nothing |
+| operator | also starts, stops and suspends VMs, and types and clicks in them |
+| administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
+
+One made in a terminal is an administrator's unless told otherwise, as are those from before there
+were roles. An administrator also manages them in the page, under **Keys**, where the last
+administrator's key cannot be taken away. Give people the least that does: a console can show what
+the guest prints, and an operator who types in one may have a root shell there.
 
 What this does and does not protect:
 
@@ -73,7 +88,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 
 - The other servers' keys are in this Mac's login keychain, and never go to the browser. macOS may
   ask whether Atrium may read them, above all after it was built again.
-- Whoever can sign in to this Atrium can use every server added to it.
+- Whoever can sign in to this Atrium can use every server added to it, as far as their role goes, and
+  no further than the role of the key the server was added with. One whose Atrium is from before
+  roles does not show its consoles to a viewer, since it could not keep them from typing.
 - The list is in `servers.toml` beside the keys. Servers added to another Atrium are not shown.
 
 ## API
@@ -89,6 +106,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/{id}/clone` | how its last clone is going: made once there is an `id`, failed if there is an `error` |
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
+| `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
@@ -98,11 +116,15 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
 | `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
+| `GET /api/me` | the name and role of the key this is asked with |
+| `GET`, `POST /api/keys` | the keys; body `{"name": "tv", "role": "viewer"}` makes one and answers it |
+| `POST /api/keys/role`, `POST /api/keys/revoke` | body with the `name`, and the new `role` |
 | `GET`, `POST /api/servers`, `DELETE /api/servers/{id}` | the servers added to this one |
 | `POST /api/servers/look` | the fingerprint an `address` shows, without sending a key |
 | `/api/servers/{id}/vms…` | as `/api/vms…`, on that server |
 
-A server that cannot be used answers 502, with why.
+A server that cannot be used answers 502, with why. What the key's role does not allow answers 403.
+A request can ask to be allowed less than its key is, with the header `Atrium-Role: viewer`.
 
 A change names the `revision` it was made to, and is refused with 409 if the VM's definition is
 another by then. It has only what is to change, and is made as a whole or not at all, but for a
@@ -131,9 +153,11 @@ A new VM, whose `installer` is one of the ISOs offered, `{"path": "/Users/me/deb
 
 `id` is the UUID in the VM's definition. A POST with a body needs `Content-Type: application/json`.
 
-A VM that needs your agreement to something, such as reaching a new file, is not started: agree in
-Limina on the Mac, then start it here. Attaching an image from outside the VM's own folder is such a
-thing.
+A VM that reaches something new on its Mac, such as a file outside its own folder or a bridged
+network, is not started until someone agrees. The refusal has what it asks in `asks`, and an `agree`
+to send back to agree to exactly that: if the VM asks for anything else by then, or its definition
+changed, it is refused again with the new list. The page shows the list and asks. So an
+administrator's key can give a VM any file its Mac's user can read: keep those few.
 
 ## Making and deleting VMs
 
@@ -141,8 +165,8 @@ thing.
 installation runs on the serial console, which Debian's installer can do; one with only a graphical
 installer needs **Window** on, and someone at the Mac.
 
-limina asks on the Mac before a VM first starts with a file from outside its folder. For a Mac
-nobody sits at, name a folder of ISOs when starting Atrium:
+Before a VM first starts with a file from outside its folder, an administrator has to agree to it,
+here or on the Mac. For installers that need no asking, name a folder of ISOs when starting Atrium:
 
 ```sh
 atrium serve --images ~/ISOs

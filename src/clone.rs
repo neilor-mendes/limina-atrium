@@ -191,7 +191,7 @@ impl Plan {
         }
         ensure!(
             inside.is_some() || self.agreed.to_write(&at),
-            "Nobody agreed on the Mac yet that the VM may use {}. Start it there first.",
+            "Nobody agreed yet that the VM may use {}. Start it once first.",
             at.display()
         );
         if let Some((_, to)) = self.files.iter().find(|(from, _)| *from == at) {

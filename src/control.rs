@@ -45,6 +45,13 @@ pub enum Refusal {
     Unknown,
     /// It is not in a state to be asked that, in words.
     Conflict(String),
+    /// limina wants someone to agree first to what the VM reaches on the Mac.
+    Agreement {
+        /// What it asks, as limina lists it.
+        asks: String,
+        /// Says that exactly this was shown: see [`Control::agree`].
+        token: String,
+    },
     /// limina would not, or something went wrong.
     Failed(anyhow::Error),
 }
@@ -54,6 +61,10 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Unknown => f.write_str("there is no such VM"),
             Refusal::Conflict(why) => f.write_str(why),
+            Refusal::Agreement { asks, .. } => write!(
+                f,
+                "{asks}\nAn administrator can agree to it here when starting it, or anyone at that Mac."
+            ),
             Refusal::Failed(e) => write!(f, "{e:#}"),
         }
     }
@@ -127,7 +138,7 @@ pub struct New {
 pub enum Installer {
     /// One of the images folder's, by name.
     Image(String),
-    /// Any other file on the Mac. limina asks there before the VM starts with it.
+    /// Any other file on the Mac. limina asks before the VM starts with it.
     Path(PathBuf),
 }
 
@@ -316,7 +327,7 @@ impl Control {
         };
         let Some(agreed) = clone::Agreed::for_vm(&approvals, id)? else {
             return Err(Refusal::Conflict(format!(
-                "Nobody agreed on the Mac yet to run {}. Start it there first.",
+                "Nobody agreed yet to what {} reaches on its Mac. Start it once first.",
                 vm.name
             )));
         };
@@ -449,7 +460,27 @@ impl Control {
 
     /// Start or resume the VM, and wait until it is up.
     pub fn start(&self, id: &str) -> Result<Vm, Refusal> {
+        self.launch(&mut self.asked(), id, false)
+    }
+
+    /// Start a VM whose [`Refusal::Agreement`] someone agreed to. limina's own `--approve` agrees to
+    /// whatever the VM reaches by then, so it is asked again first, and only the very same is.
+    pub fn agree(&self, id: &str, token: &str) -> Result<Vm, Refusal> {
         let mut asked = self.asked();
+        match self.launch(&mut asked, id, false) {
+            Err(Refusal::Agreement { token: now, .. }) if now == token => {
+                self.launch(&mut asked, id, true)
+            }
+            other => other,
+        }
+    }
+
+    fn launch(
+        &self,
+        asked: &mut HashMap<String, i32>,
+        id: &str,
+        approve: bool,
+    ) -> Result<Vm, Refusal> {
         let vm = self.find(id)?;
         if vm.pid.is_some() {
             return Err(Refusal::Conflict(format!("{} is already up", vm.name)));
@@ -468,10 +499,20 @@ impl Control {
             .context("opening the VM's log")?;
         let mut command = Command::new(&self.limina);
         command.arg("start").arg(&vm.path);
+        if approve {
+            command.arg("--approve");
+        }
         let started = run_until(command, log, START_WAIT, || {
             limina::read(&vm.path).pid.is_some()
         });
         if let Err(e) = started {
+            if let Some(asks) = asks(&e.to_string()) {
+                let definition =
+                    std::fs::read(vm.path.join("vm.toml")).context("reading vm.toml")?;
+                let definition = String::from_utf8_lossy(&definition);
+                let token = crate::keys::hash(&format!("{asks}\0{definition}"));
+                return Err(Refusal::Agreement { asks, token });
+            }
             let others = self.list().unwrap_or_default();
             return Err(Refusal::Failed(port_taken(&vm, &others, e)));
         }
@@ -578,6 +619,12 @@ fn free_port(from: u16, vms: &[Vm]) -> u16 {
 }
 
 /// Why a VM did not start, and which other has its SSH port if that is why.
+fn asks(said: &str) -> Option<String> {
+    let (asks, _how) = said.split_once("\nStart it in a terminal to be asked")?;
+    let is = asks.contains(" needs your agreement to start. ");
+    is.then(|| asks.to_string())
+}
+
 fn port_taken(vm: &Vm, others: &[Vm], why: anyhow::Error) -> anyhow::Error {
     let pinned = settings::pinned_port(&vm.path);
     let holder = others
@@ -703,6 +750,10 @@ if ($verb eq 'create') {
     print $t "[[cdrom]]\npath = \"$cd\"\n" if $cd;
 } elsif ($verb eq 'start') {
     if (-e "$vm/refuse") { print STDERR "noise\nError: it cannot start\n\nCaused by:\n    no disk\n"; exit 1; }
+    if (-e "$vm/asks" && !grep { $_ eq '--approve' } @rest) {
+        open(my $a, '<', "$vm/asks"); my $what = join('', <$a>); chomp $what;
+        print STDERR "Error: vm needs your agreement to start. It asks to use:\n    Disk        $what\nStart it in a terminal to be asked, or with --approve to agree.\n"; exit 1;
+    }
     open(my $lock, '>', "$vm/run/lock"); flock($lock, LOCK_EX);
     open(my $p, '>', "$vm/run/supervisor.pid"); print $p "$$\n"; close $p;
     $SIG{TERM} = 'IGNORE';
@@ -728,6 +779,35 @@ if ($verb eq 'create') {
         let mut control = Control::new(limina, Some(library.to_path_buf()), None);
         control.trash = |path| Ok(std::fs::rename(path, path.with_extension("trashed"))?);
         control
+    }
+
+    #[test]
+    fn only_what_was_shown_is_agreed_to() {
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let asks = lib.path().join("vm.liminavm/asks");
+        std::fs::write(&asks, "/a.iso").unwrap();
+        let shown = |refused: Result<Vm, Refusal>| match refused {
+            Err(Refusal::Agreement { asks, token }) => (asks, token),
+            other => panic!("{other:?}"),
+        };
+        let (what, token) = shown(control.start("u"));
+        assert!(what.ends_with("Disk        /a.iso"), "{what}");
+
+        std::fs::write(&asks, "/b.iso").unwrap();
+        let (what, new) = shown(control.agree("u", &token));
+        assert!(what.contains("/b.iso") && new != token, "{what}");
+        // Another definition, even if it asks the same.
+        let toml = lib.path().join("vm.liminavm/vm.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, format!("{text}\n# other\n")).unwrap();
+        let (_, newer) = shown(control.agree("u", &new));
+        assert!(!calls(lib.path()).contains("--approve"));
+
+        assert_eq!(control.agree("u", &newer).unwrap().state, State::Running);
+        assert_eq!(calls(lib.path()).matches("--approve").count(), 1);
+        control.stop("u", true).unwrap();
     }
 
     fn calls(library: &Path) -> String {

@@ -98,12 +98,15 @@ function doing(site, vm) {
   const state = vm.problem ? "error" : vm.state;
   return [state, ...STATES[state]];
 }
-const canClone = (vm) => vm.id && vm.state === "stopped";
-const canSuspend = (vm) => vm.id && vm.state === "running";
+// What may be done to a VM, by what it is doing and by the key.
+const canUse = (vm) => vm.id && may(vm.role, "operator");
+const canMake = (vm) => may(vm.role, "administrator");
+const canClone = (vm) => vm.id && canMake(vm) && vm.state === "stopped";
+const canSuspend = (vm) => canUse(vm) && vm.state === "running";
 const isUp = (vm) => !vm.problem && vm.state !== "stopped" && vm.state !== "suspended";
-const canStart = (vm) => vm.id && !vm.problem && !isUp(vm);
-const canStop = (vm) => vm.id && (vm.state === "running" || vm.state === "paused-disk-full");
-const canForce = (vm) => vm.id && isUp(vm) && vm.state !== "parked";
+const canStart = (vm) => canUse(vm) && !vm.problem && !isUp(vm);
+const canStop = (vm) => canUse(vm) && (vm.state === "running" || vm.state === "paused-disk-full");
+const canForce = (vm) => canUse(vm) && isUp(vm) && vm.state !== "parked";
 const others = (vm) => (vm.more_addresses || []).filter(Boolean);
 const reached = (vm) => [vm.ssh_port ? `SSH port ${vm.ssh_port}` : vm.address, ...others(vm)].filter(Boolean);
 
@@ -138,7 +141,7 @@ function tree(sites, route, find, shut) {
 
 // VMs in a table. With `picked`, they can be picked, to start or stop several.
 function vmTable(list, { picked, withServer } = {}) {
-  const pickable = list.filter(([, vm]) => vm.id);
+  const pickable = list.filter(([, vm]) => canUse(vm));
   const all = picked && h("input", { type: "checkbox", class: "check block", "data-do": "pick-all", "aria-label": "Pick all the VMs", checked: pickable.length > 0 && pickable.every(([site, vm]) => picked.has(named(site, vm))) });
   return table([...(picked ? [all] : []), "Name", "State", ...(withServer ? ["Server"] : []), "System", "CPU of the Mac", "Memory", "Network", h("span", { class: "sr-only" }, "Actions")], list.map(([site, vm]) => {
     const key = named(site, vm);
@@ -146,7 +149,7 @@ function vmTable(list, { picked, withServer } = {}) {
     const wrong = site.failed.get(vm.id) || vm.problem;
     const bytes = bytesOf(vm.memory);
     return row(`${key} ${vm.name}`, [
-      ...(picked ? [h("input", { type: "checkbox", class: "check block", "data-do": "pick", "data-vm": key, "aria-label": `Pick ${vm.name}`, disabled: !vm.id, checked: picked.has(key) })] : []),
+      ...(picked ? [h("input", { type: "checkbox", class: "check block", "data-do": "pick", "data-vm": key, "aria-label": `Pick ${vm.name}`, disabled: !canUse(vm), checked: picked.has(key) })] : []),
       [h("div", { class: "flex items-center gap-2" }, logo(vm.system), link(pageOf(site, vm), vm.name)), wrong && h("p", { class: "problem max-w-md" }, wrong)],
       [stateOf(state, word), more && h("p", { class: "hint" }, more)],
       ...(withServer ? [link(serverPage(site), site.name)] : []),
@@ -161,14 +164,15 @@ function vmTable(list, { picked, withServer } = {}) {
 
 function vmsTab(list, picked, withServer, newOn) {
   const some = list.filter(([site, vm]) => picked.has(named(site, vm)));
+  const usable = list.some(([, vm]) => canUse(vm));
   return h("section", { class: "panel" },
-    h("div", { class: "flex flex-wrap items-center gap-2 border-b border-line p-2" },
+    (usable || newOn) && h("div", { class: "flex flex-wrap items-center gap-2 border-b border-line p-2" },
       newOn && button("New VM…", "plus", "", { "data-do": "new", "data-site": newOn }),
       button("Start", "play", "", { "data-do": "start-picked", disabled: !some.some(([, vm]) => canStart(vm)) }),
       button("Stop", "stop", "", { "data-do": "stop-picked", disabled: !some.some(([, vm]) => canStop(vm)) }),
       button("Suspend", "pause", "", { "data-do": "suspend-picked", disabled: !some.some(([, vm]) => canSuspend(vm)) }),
       h("span", { class: "hint ml-2", role: "status" }, some.length ? `${some.length} picked` : "None picked")),
-    list.length ? vmTable(list, { picked, withServer }) : h("p", { class: "p-4 text-muted" }, "There are no VMs."));
+    list.length ? vmTable(list, { picked: usable && picked, withServer }) : h("p", { class: "p-4 text-muted" }, "There are no VMs."));
 }
 
 const offlineNote = (site) => h("div", { class: "banner flex flex-wrap items-center gap-3", role: "status", "data-key": `off ${site.id}` }, icon("alert", "text-warning"), h("span", { class: "min-w-0 flex-1 wrap-anywhere" }, h("b", { class: "font-semibold" }, site.name), ` is not up to date. ${site.offline}`), button("Try Again", "", "", { "data-do": "again", "data-site": site.id }));
@@ -280,13 +284,13 @@ function tasksPanel(tasks, open, nameOf) {
 }
 
 function serverPageOf(site, route, picked, over) {
-  const actions = [site.server && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
+  const actions = [site.server && site.ours && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
   const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
   const key = `server ${site.id} ${route.tab}`;
   if (!site.ready && !site.offline) return [top, loading(key)];
   const note = site.offline && offlineNote(site);
   const list = site.vms.map((vm) => [site, vm]);
-  if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && site.id))];
+  if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && may(site.role, "administrator") && site.id))];
   if (route.tab === "images") {
     const how = h("p", { class: "p-4 text-muted" }, "Atrium offers the ISOs of the folder it was started with, as in ", h("code", null, "atrium serve --images ~/Downloads"), ". A new VM can have any other ISO of that Mac by its path.");
     return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
@@ -297,8 +301,23 @@ function serverPageOf(site, route, picked, over) {
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       mac && h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU used by VMs", cpu, 1000, `of ${many(mac.cpus, "CPU")}`), gauge("Memory used by VMs", held, mac.memory, mac.memory ? `${gb(held)} of ${gb(mac.memory)}` : ""), h("div", { class: "grid content-start gap-1" }, h("p", { class: "text-muted" }, "Storage"), h("p", { class: "text-heading" }, mac.free === null ? "—" : gb(mac.free)), h("p", { class: "hint" }, "free for VMs"))),
       performanceOf("The VMs' use of this Mac", over.usage, { ...over, bytes: mac?.memory }),
-      panel("Virtual machines", list.length ? vmTable(list) : h("div", { class: "grid justify-items-center gap-2 p-8 text-center" }, h("h3", { class: "text-section" }, "There are no VMs on this server yet"), h("p", { class: "text-muted" }, "Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list.")))),
+      panel("Virtual machines", list.length ? vmTable(list) : h("div", { class: "grid justify-items-center gap-2 p-8 text-center" }, h("h3", { class: "text-section" }, "There are no VMs on this server yet"), h("p", { class: "text-muted" }, may(site.role, "administrator") ? "Make one here with an installer ISO, or make it in Limina on the Mac: it shows up in this list." : "One that an administrator makes shows up in this list.")))),
     panel("Server", facts([["Name", site.name], ["Address", site.address || "This server"], ["CPUs", mac && String(mac.cpus)], ["Memory", mac?.memory && gb(mac.memory)], ["Interfaces", mac?.uplinks.map((u) => u.label).join(", ")]]))))];
+}
+
+const ABOUT_ROLES = [["Viewer", "Sees every VM, its settings, its console and its screen. Changes nothing."], ["Operator", "Also starts, stops and suspends VMs, and uses their consoles and screens."], ["Administrator", "Also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys."]];
+const roleName = (role) => ABOUT_ROLES[ROLES.indexOf(role)][0];
+
+// Who can sign in here. `keys` is null until they are known.
+function keysPage(keys, error) {
+  const top = head({ glyph: "key", title: "Keys", state: "", actions: [button("New Key…", "plus", "", { "data-do": "new-key" })], tabs: [], to: () => "" });
+  const made = (text) => new Date(text).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+  return [top, scroll("keys", error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, error)),
+    panel("Who can sign in to this Atrium", keys ? table(["Name", "Role", "Made", h("span", { class: "sr-only" }, "Actions")], keys.map((key) => row(key.name, [
+      [key.name, key.yours && h("span", { class: "ml-2 text-muted" }, "yours")], roleName(key.role), made(key.created),
+      h("div", { class: "flex justify-end gap-2" }, button("Change Role…", "", "", { "data-do": "change-key", "data-name": key.name, "aria-label": `Change the role of ${key.name}` }), button("Revoke…", "", "btn-danger", { "data-do": "revoke-key", "data-name": key.name, "aria-label": `Revoke ${key.name}` })),
+    ]))) : h("p", { class: "p-4 text-muted", role: "status" }, "Loading")),
+    panel("Roles", facts(ABOUT_ROLES), h("p", { class: "hint px-4 pb-4" }, "A server added to this one is used with the key it was added with. A role here holds there too, and can be less there if that key's is."))) ];
 }
 
 const fileOf = (path) => path.split("/").pop();

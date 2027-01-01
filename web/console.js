@@ -80,6 +80,7 @@ function say(status) {
   const now = !status.live ? "Not running. It goes on here when the VM starts." : status.typing ? "Live. What you type goes to the VM." : "Live, watching only.";
   $("status").textContent = status.note ? (status.live ? `${now} ${status.note}` : `Not attached: ${status.note}`) : now;
   $("typing").disabled = !status.live;
+  $("typing").hidden = Boolean(status.watch_only);
   const turned = live !== status.live;
   live = status.live;
   document.body.classList.toggle("live", live);
@@ -110,6 +111,7 @@ function connect() {
       $("status").replaceChildren("Signed out. ", link, " and reload this page.");
       return;
     }
+    if (await onlyWatched(answer)) return void ($("status").textContent = ONLY_WATCHED);
     const said = answer && !answer.ok ? (await answer.json().catch(() => ({}))).error : null;
     $("status").textContent = `${said || "The server does not answer."} Trying again…`;
     setTimeout(() => {

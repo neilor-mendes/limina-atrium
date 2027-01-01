@@ -2,6 +2,7 @@
 
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
+mod access;
 mod clone;
 mod console;
 mod control;
@@ -24,6 +25,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use access::Role;
 use identity::Identity;
 use keys::Keys;
 use server::Door;
@@ -45,7 +47,7 @@ struct Cli {
 enum Command {
     /// Serve the UI and its API: to this Mac, and with --listen to others.
     Serve {
-        /// Make a key first, and print it. It is shown this once.
+        /// Make an administrator's key first, and print it. It is shown this once.
         #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "default")]
         create_key: Option<String>,
         #[arg(long, default_value_t = 7345)]
@@ -72,9 +74,20 @@ enum Command {
 #[derive(Subcommand)]
 enum KeyCommand {
     /// Make a key and print it. It is shown this once.
-    Create { name: String },
-    /// Name the keys there are.
+    Create {
+        name: String,
+        /// What it may do.
+        #[arg(long, value_enum, default_value = "administrator")]
+        role: Role,
+    },
+    /// Name the keys there are, and their roles.
     List,
+    /// Give a key another role, and sign out the browsers that use it.
+    Role {
+        name: String,
+        #[arg(value_enum)]
+        role: Role,
+    },
     /// Take a key back, and sign out the browsers that used it.
     Revoke { name: String },
 }
@@ -82,14 +95,20 @@ enum KeyCommand {
 fn main() -> Result<()> {
     let keys = Keys::at(Keys::default_path());
     match Cli::parse().command {
-        Command::Key(KeyCommand::Create { name }) => println!("{}", keys.create(&name)?),
+        Command::Key(KeyCommand::Create { name, role }) => {
+            println!("{}", keys.create(&name, role)?);
+        }
+        Command::Key(KeyCommand::Role { name, role }) => {
+            keys.set_role(&name, role, false)?;
+            println!("{name} is now {}", role.name());
+        }
         Command::Key(KeyCommand::Revoke { name }) => {
-            keys.revoke(&name)?;
+            keys.revoke(&name, false)?;
             println!("{name} is revoked");
         }
         Command::Key(KeyCommand::List) => {
             for key in keys.list()? {
-                println!("{}  {}", key.created, key.name);
+                println!("{}  {:13}  {}", key.created, key.role.name(), key.name);
             }
         }
         Command::Serve {
@@ -179,7 +198,7 @@ async fn serve(
     if let Some(name) = create_key {
         println!(
             "Key {name:?}, shown this once:\n\n  {}\n",
-            keys.create(&name)?
+            keys.create(&name, Role::Administrator)?
         );
     }
     println!("Atrium is at http://localhost:{port}");

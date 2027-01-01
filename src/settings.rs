@@ -10,7 +10,7 @@
 //! keeps what it was saved with, and a disk only ever grows.
 //!
 //! One thing is not done here: agreeing to a file outside the VM's bundle. limina asks about that
-//! on the Mac before the next start, and a browser does not answer for the person there.
+//! before the next start, and starting is where an administrator answers: see `Control::agree`.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -1419,8 +1419,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             let asked = serde_json::from_str(json).unwrap();
             change(self.0.path(), &revision, asked, Some(&self.firmware())).map_err(|e| match e {
                 Refusal::Conflict(why) => format!("conflict: {why}"),
-                Refusal::Failed(e) => format!("{e:#}"),
-                Refusal::Unknown => "unknown".into(),
+                other => other.to_string(),
             })
         }
     }
