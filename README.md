@@ -164,7 +164,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `POST /api/vms/{id}/forwards` | body `{"forwards": [{"host": 8080, "guest": 80}]}` has these ports of the Mac lead to the guest's, and no others; also of a running VM |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
-| `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
+| `GET /api/vms/{id}/screen` | a WebSocket with its screen, as video or pictures; a trial, and it will change |
 | `GET /api/me` | the name and role of the key this is asked with |
 | `GET`, `POST /api/keys` | the keys; body `{"name": "tv", "role": "viewer"}` makes one and answers it |
 | `POST /api/keys/role`, `POST /api/keys/revoke` | body with the `name`, and the new `role` |
@@ -469,22 +469,33 @@ VM without one.
 Escape while you only watch, ends it. While the VM has your keyboard and mouse the buttons stay out
 of its way: move the pointer to the top edge of the page for them.
 
-It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
-at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
-the `input-inject` lever, which other programs you run can use too while it is on). Measured with
-Debian's graphical installer at 1920×1200, in Chrome on the same Mac (an 8-core, 8 GB one):
+limina sends the screen as H.264 video from the Mac's own encoder, and once nothing moves, the last
+frame exact. No more than three frames are on their way at once: a slow connection gets fewer of
+them, and of a lower quality, but not late ones. Four can watch a VM at once. Measured with a Debian
+desktop at 1280×800, in Chrome on the same Mac (an 8-core, 8 GB one):
 
-| | |
-|---|---|
-| a key press to the repainted page | 57 ms in the middle, 81 ms at most, of 24 |
-| a list scrolling all the time | 20 pictures a second, 54 Mbit/s |
-| CPU meanwhile, in percent of one core | 17 in limina, 2 in Atrium |
-| CPU while nothing changes | 5 in limina, 1 in Atrium |
+| | as video | as pictures |
+|---|---|---|
+| a key press to the repainted page, in the middle of 24 | 18 ms | 27 ms |
+| the same, at most | 23 ms | 41 ms |
+| a terminal scrolling all the time, frames a second | 29 | 27 |
+| Mbit/s meanwhile | 10 | 39 |
+| CPU meanwhile, in percent of one core: limina, Atrium | 10, 1 | 13, 2 |
+| CPU while nothing changes | 0, 0 | 4, 1 |
 
-So it does for installers, settings and office work on a local network. It does not for video, and a
-slow connection gets few pictures. There is no sound or clipboard, only the main display is shown,
-and the pointer keeps the browser's shape. Keys the browser or macOS keeps, such as Command-W, do
-not reach the guest.
+It is sent as pictures, PNGs of limina's debugging aid `capture still`, when the limina is an older
+one, or when the browser plays no video on this page: browsers do only on `localhost` and over HTTPS.
+
+**The clipboard** is shared while the VM has your keyboard and mouse, and the screen comes as video.
+Text you copy in the guest goes to your clipboard; where the browser does not allow that, a button
+offers it. Command-V on a Mac, or Ctrl-V elsewhere, gives the guest your text and then presses Ctrl-V
+there, and with Shift, Ctrl-Shift-V, which terminals want. The guest needs limina's session helper or
+`spice-vdagent`, which most desktops install. The clipboard of the Mac that runs the VM is not
+touched.
+
+Input is a debugging aid of limina's, the `input-inject` lever, which other programs you run can use
+too while it is on. There is no sound, only the main display is shown, and the pointer keeps the
+browser's shape. Keys the browser or macOS keeps, such as Command-W, do not reach the guest.
 
 ## How it is built
 
