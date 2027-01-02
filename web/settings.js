@@ -26,6 +26,9 @@ let drives = [];
 // The networks after the first: {key, index} with the setting in the form that holds each, and its
 // place among those the VM has. `gone` is one that Save removes.
 let cards = [];
+// The folders of the Mac the guest has: {share, problem}, and `was` what one the VM has is now.
+// `gone` is one that Save removes. Null on a server that does not know them.
+let folders = null;
 let resetTpm = false;
 let saving = false;
 let state = null;
@@ -189,8 +192,13 @@ function changes() {
   if (resetTpm) what.reset_tpm = true;
   const wanted = drives.filter((d) => !d.gone).map((d) => d.drive);
   if (JSON.stringify(wanted) !== JSON.stringify(shown.order)) what.drives = wanted;
+  if (folders) {
+    const shared = folders.filter((f) => !f.gone).map((f) => f.share);
+    if (JSON.stringify(shared) !== JSON.stringify(shown.shares.map(shareOf))) what.shares = shared;
+  }
   return what;
 }
+const shareOf = ({ name, path, read_only }) => ({ name, path, read_only });
 
 const isDirty = () => shown !== null && Object.keys(changes()).length > 0;
 
@@ -210,6 +218,7 @@ function take(answer) {
   });
   form = { ...base };
   resetTpm = false;
+  folders = answer.shares?.map((s) => ({ share: shareOf(s), was: shareOf(s), problem: s.problem })) ?? null;
   drives = answer.order.map((place) => ({ drive: { ...place }, info: answer[`${place.kind}s`][place.index] }));
   draw();
 }
@@ -389,7 +398,7 @@ function rowsOf(which) {
     const starts = drives.length > 1 && d === first && !say.note;
     return { ...say, id: idOf(d), name: nameOf(d), parts: [...say.parts, starts && "starts first"].filter(Boolean), acts: say.acts.map((act) => ({ ...act, locked: shown.open !== "all" })) };
   });
-  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...forwardsRow(), ...cards.map(describeCard));
+  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...forwardsRow(), ...cards.map(describeCard), ...(folders || []).map(describeFolder));
   out.splice(2, 0, ...listed);
   return out;
 }
@@ -461,6 +470,73 @@ function describeCard(card) {
   };
 }
 
+// ---- Shared folders
+
+const folderParts = ({ name, path, read_only }) => [path, `at /media/${name}`, read_only ? "read-only" : "the guest can change it"];
+function describeFolder(folder) {
+  const { share, was, problem } = folder;
+  const act = (title, does) => ({ title, does, locked: shown.open !== "all" });
+  const remove = () => (was ? (folder.gone = true) : folders.splice(folders.indexOf(folder), 1));
+  const changed = was && folderParts(share).filter((part, i) => part !== folderParts(was)[i]).join(" · ");
+  const say = { id: folderId(folder), icon: "folder", name: `Shared folder ${folders.indexOf(folder) + 1}`, path: share.path, parts: folderParts(was || share) };
+  if (folder.gone) return { ...say, note: "Removed when you save", acts: [act("Keep", () => delete folder.gone)] };
+  const acts = [act("Edit…", () => editFolder(folder)), act("Remove", remove)];
+  if (problem && was.path === share.path) return { ...say, icon: "alert", note: `The VM does not start with it: ${problem}`, tone: "text-danger", pending: Boolean(changed), acts };
+  return { ...say, note: !was ? "Added when you save" : changed ? `${changed} when you save` : "", acts };
+}
+const folderIds = new WeakMap();
+let lastFolder = 0;
+function folderId(folder) {
+  if (!folderIds.has(folder)) folderIds.set(folder, `share ${++lastFolder}`);
+  return folderIds.get(folder);
+}
+
+const shareName = (path) => (path.replace(/\/+$/, "").split("/").pop() || "").replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 29);
+// Edit one in the dialog, or a new one. Answers whether OK was pressed.
+function editFolder(folder) {
+  const [path, name, write, dialog] = ["share-path", "share-name", "share-write", "share"].map($);
+  path.value = folder.share.path;
+  name.value = folder.share.name;
+  write.checked = !folder.share.read_only;
+  const others = folders.filter((f) => f !== folder && !f.gone).map((f) => f.share.name);
+  // It is called as the folder until another name is typed.
+  let own = Boolean(name.value) && name.value !== shareName(path.value);
+  const look = () => {
+    path.setCustomValidity(!path.value.trim() || path.value.trim().startsWith("/") ? "" : "Type the whole path, starting with /.");
+    name.setCustomValidity(/[^A-Za-z0-9_-]/.test(name.value) ? "Use letters, digits, - and _." : others.includes(name.value) ? "Another shared folder has this name." : "");
+    $("share-name-hint").textContent = `In the guest it is at /media/${name.value || "…"}, where Limina's agent runs.`;
+  };
+  path.oninput = () => {
+    if (!own) name.value = shareName(path.value.trim());
+    look();
+  };
+  name.oninput = () => {
+    own = Boolean(name.value);
+    look();
+  };
+  look();
+  return new Promise((done) => {
+    let went = false;
+    $("share-form").onsubmit = (event) => {
+      event.preventDefault();
+      folder.share = { name: name.value, path: path.value.trim(), read_only: !write.checked };
+      went = true;
+      dialog.close();
+    };
+    dialog.addEventListener("close", () => done(went), { once: true });
+    dialog.showModal();
+    path.focus();
+  });
+}
+$("share-cancel").onclick = () => $("share").close();
+$("add-share").onclick = async () => {
+  const folder = { share: { name: "", path: "", read_only: true } };
+  if (!(await editFolder(folder))) return;
+  folders.push(folder);
+  chosen = folderId(folder);
+  draw();
+};
+
 function draw() {
   if (!shown) return;
   const open = shown.open;
@@ -477,7 +553,7 @@ function draw() {
     h("p", { id: "login-hint", class: "hint col-start-2" }, login.atrium ? "It starts when someone logs in on its Mac, and Atrium with them. This applies at once, without Save." : ["Atrium itself does not start at login on that Mac yet, so this has no effect. Turn that on there with ", h("code", null, "atrium login on"), "."]));
   const daily = tab === "options" && hours && hoursPanel();
   const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
-  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), starts, daily, trash));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, a folder is shared, or a network is newly bridged, you are asked to agree to it when the VM next starts."), starts, daily, trash));
 
   const dirty = isDirty();
   const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
@@ -688,6 +764,8 @@ $("add-menu").addEventListener("beforetoggle", (event) => {
   if (event.newState !== "open") return;
   const at = $("add").getBoundingClientRect();
   $("add-network").disabled = cards.filter((c) => !c.gone).length >= 7;
+  $("add-share").hidden = !folders;
+  $("add-share").disabled = (folders || []).filter((f) => !f.gone).length >= 8;
   Object.assign($("add-menu").style, { left: `${at.left}px`, right: "auto", top: `${at.bottom + 4}px`, bottom: "auto" });
 });
 for (const item of $("add-menu").children) item.addEventListener("click", () => $("add-menu").hidePopover());

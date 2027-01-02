@@ -30,6 +30,7 @@
   <button type="button" id="add-image" class="menu-item">Disk image…</button>
   <button type="button" id="add-cd" class="menu-item">CD or installer…</button>
   <button type="button" id="add-network" class="menu-item">Network…</button>
+  <button type="button" id="add-share" class="menu-item">Shared folder…</button>
 </div>
 <dialog id="device" class="dialog max-w-lg" aria-labelledby="device-title">
   <h2 id="device-title" class="text-heading"></h2>
@@ -70,6 +71,28 @@
     <p class="hint">The times are that Mac's. Save applies this at once.</p>
     <p id="hours-error" class="problem" role="alert"></p>
     <div class="dialog-actions"><button type="button" id="hours-none" class="btn btn-danger mr-auto">Turn Off</button><button type="button" id="hours-cancel" class="btn">Cancel</button><button id="hours-save" class="btn btn-primary">Save</button></div>
+  </form>
+</dialog>
+<dialog id="share" class="dialog max-w-md" aria-labelledby="share-title">
+  <h2 id="share-title" class="text-heading">Shared folder</h2>
+  <form id="share-form" class="form mt-4 grid gap-4">
+    <div class="grid gap-1">
+      <label class="label" for="share-path">Folder on the Mac</label>
+      <input id="share-path" class="field" required autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects" aria-describedby="share-path-hint">
+      <p id="share-path-hint" class="hint">Its whole path. The guest gets all that is in it, folders too.</p>
+    </div>
+    <div class="grid gap-1">
+      <label class="label" for="share-name">Name</label>
+      <input id="share-name" class="field" required autocomplete="off" spellcheck="false" maxlength="29" aria-describedby="share-name-hint">
+      <p id="share-name-hint" class="hint"></p>
+    </div>
+    <div class="grid grid-cols-[auto_1fr] items-center gap-x-2">
+      <input id="share-write" class="check" type="checkbox" aria-describedby="share-write-hint">
+      <label for="share-write" class="label">Let the guest change it</label>
+      <p id="share-write-hint" class="hint col-start-2">Then programs in the guest can also delete what is in it on the Mac. The files belong to the Mac's user there too, so a user of the guest needs sudo to change them.</p>
+    </div>
+    <p class="hint">A VM with a shared folder cannot be suspended.</p>
+    <div class="dialog-actions"><button type="button" id="share-cancel" class="btn">Cancel</button><button class="btn btn-primary">OK</button></div>
   </form>
 </dialog>
 <dialog id="enter" class="dialog max-w-md" aria-labelledby="enter-title">

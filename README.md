@@ -183,8 +183,11 @@ disk that had grown before something failed, which the error names:
   "machine": "acpi", "nested_virt": false, "snd_short_steps": true,
   "drives": [{"kind": "attach-cdrom", "path": "/Users/me/debian.iso"},
              {"kind": "disk", "index": 0, "size": "64G"}, {"kind": "new-disk", "size": "32G"},
-             {"kind": "attach-disk", "path": "/Users/me/data.raw"}, {"kind": "cdrom", "index": 0}]}}
+             {"kind": "attach-disk", "path": "/Users/me/data.raw"}, {"kind": "cdrom", "index": 0}],
+  "shares": [{"name": "Projects", "path": "/Users/me/Projects", "read_only": true}]}}
 ```
+
+`shares` is every folder of the Mac the VM is to have.
 
 `drives` is every drive the VM is to have, in the order it tries them at start. One it has and the
 list does not name is detached. `index` counts among the disks, or the CD-ROMs, as they were shown.
@@ -402,6 +405,12 @@ included, and what was changed in one tab is saved with the other's.
 - **Port forwarding** has ports of the Mac lead to the guest's, over TCP and with a NAT network. They
   are open to the programs of that Mac only, at `localhost`. Its dialog saves them by itself, and a
   running VM has them at once. It takes a limina with `limina forward`.
+- **Add ▸ Shared folder…** gives the guest a folder of its Mac. It is at `/media/<name>` in a guest
+  with limina's agent, and read-only unless **Let the guest change it** is on. Without the agent,
+  `mount -t virtiofs limina-<name> <where>` does it. In the guest its files belong to the number the
+  Mac's user has, mostly 501: other users there can read them as on the Mac, and change them with
+  `sudo`. Whoever starts the VM next is asked to agree to
+  the folder. A VM that has one cannot be suspended.
 - Otherwise a VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.

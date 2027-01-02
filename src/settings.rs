@@ -45,6 +45,8 @@ pub struct Definition {
     disks: Vec<Disk>,
     #[serde(default, rename = "cdrom")]
     cdroms: Vec<Cdrom>,
+    #[serde(default, rename = "share")]
+    shares: Vec<ShareEntry>,
     #[serde(default, rename = "network")]
     networks: Vec<Network>,
     /// The network of a VM whose network is turned off, kept for when it is turned on again.
@@ -156,6 +158,63 @@ struct Disk {
 struct Cdrom {
     path: PathBuf,
 }
+
+#[derive(Deserialize)]
+struct ShareEntry {
+    name: Option<String>,
+    path: PathBuf,
+    #[serde(default)]
+    ro: bool,
+}
+
+/// A folder of the Mac the guest has too, at `/media/<name>` where limina's agent runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    pub name: String,
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ShareView {
+    #[serde(flatten)]
+    share: Share,
+    problem: Option<&'static str>,
+}
+
+impl ShareEntry {
+    /// With the name limina gives one that has none, and the characters it puts for others.
+    fn share(&self) -> Share {
+        let last = || Some(self.path.file_name()?.to_string_lossy().into_owned());
+        let name = self.name.clone().or_else(last).unwrap_or_default();
+        Share {
+            name: name.replace(|c| !in_share_name(c), "-"),
+            path: self.path.clone(),
+            read_only: self.ro,
+        }
+    }
+}
+
+fn in_share_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Why limina would not start a VM that has this folder.
+fn share_problem(path: &Path) -> Option<&'static str> {
+    match std::fs::symlink_metadata(path) {
+        Err(_) => Some("it is not there"),
+        Ok(m) if m.is_symlink() => Some("it is a link to another place"),
+        Ok(m) if !m.is_dir() => Some("it is not a folder"),
+        Ok(_) => None,
+    }
+}
+
+/// The longest name limina has room for.
+const SHARE_NAME: usize = 29;
+
+/// More than anyone has use for. Each is a device of the VM.
+const MAX_SHARES: usize = 8;
 
 #[derive(Deserialize)]
 struct Network {
@@ -285,6 +344,7 @@ pub struct Settings {
     pub snd_short_steps: bool,
     pub disks: Vec<DiskView>,
     pub cdroms: Vec<CdromView>,
+    pub shares: Vec<ShareView>,
     /// Every drive, in the order the VM tries them at start.
     pub order: Vec<Place>,
     pub mac: Mac,
@@ -369,6 +429,8 @@ pub struct Change {
     /// Every drive the VM is to have, in the order it tries them at start. One that is left out
     /// is detached, and its image stays where it is.
     pub drives: Option<Vec<Drive>>,
+    /// Every folder of the Mac the VM is to have.
+    pub shares: Option<Vec<Share>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -423,6 +485,7 @@ impl Change {
                 nested_virt: None,
                 snd_short_steps: None,
                 drives: None,
+                shares: None,
             }
         )
     }
@@ -448,6 +511,12 @@ pub fn read(bundle: &Path) -> Result<Settings> {
     let (network, ssh_port) = (def.network(), def.ssh_port());
     let forwards = def.forwards();
     let more_networks = def.more_networks().iter().map(Network::net).collect();
+    let shares = def.shares.iter().map(ShareEntry::share);
+    let shares = shares.map(|share| ShareView {
+        problem: share_problem(&share.path),
+        share,
+    });
+    let shares = shares.collect();
     let order = def.order();
     let (hardware, display) = (def.hardware, def.display);
     let or = |value: Option<String>, choices: &[&str]| value.unwrap_or_else(|| choices[0].into());
@@ -483,6 +552,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         snd_short_steps: hardware.snd_short_steps.unwrap_or(true),
         disks,
         cdroms: cdroms.collect(),
+        shares,
         order,
         mac: Mac::now(bundle),
     })
@@ -910,6 +980,57 @@ fn set(doc: &mut DocumentMut, def: &Definition, change: &Change) -> Result<()> {
     }
     if let Some(more) = &change.more_networks {
         set_more_networks(doc, def, *net != Net::None, more)?;
+    }
+    if let Some(shares) = &change.shares {
+        set_shares(doc, def, shares)?;
+    }
+    Ok(())
+}
+
+fn set_shares(doc: &mut DocumentMut, def: &Definition, shares: &[Share]) -> Result<()> {
+    let had: Vec<Share> = def.shares.iter().map(ShareEntry::share).collect();
+    if had == shares {
+        return Ok(());
+    }
+    ensure!(
+        shares.len() <= MAX_SHARES,
+        "A VM can have up to {MAX_SHARES} shared folders."
+    );
+    for (i, share) in shares.iter().enumerate() {
+        let Share { name, path, .. } = share;
+        ensure!(
+            (1..=SHARE_NAME).contains(&name.len()) && name.chars().all(in_share_name),
+            "A shared folder's name is up to {SHARE_NAME} letters, digits, - and _."
+        );
+        ensure!(
+            shares[..i].iter().all(|other| other.name != *name),
+            "Two shared folders are named {name}."
+        );
+        // One it has may be on a disk that is not connected now.
+        if !had.iter().any(|h| h.path == *path) {
+            ensure!(
+                path.is_absolute(),
+                "Type the folder's whole path, starting with /."
+            );
+            if let Some(why) = share_problem(path) {
+                bail!("{} cannot be shared: {why}.", path.display());
+            }
+        }
+    }
+    if shares.is_empty() {
+        doc.remove("share");
+        return Ok(());
+    }
+    let list = entries(doc, "share")?;
+    list.clear();
+    for share in shares {
+        let mut entry = Table::new();
+        entry.insert("name", value(&share.name));
+        entry.insert("path", value(text_of(&share.path)?));
+        if share.read_only {
+            entry.insert("ro", value(true));
+        }
+        list.push(entry);
     }
     Ok(())
 }
@@ -1777,7 +1898,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             "screen": false, "resolution": "host", "notch": "avoid", "edge_hold": "standard",
             "metal_transport": false, "metal_possible": true, "network": {"mode": "nat"}, "more_networks": [],
             "ssh_port": 0, "forwards": [], "tpm": false, "tpm_state": false, "machine": "acpi",
-            "nested_virt": false, "snd": true, "snd_short_steps": true,
+            "nested_virt": false, "snd": true, "snd_short_steps": true, "shares": [],
         });
         assert_eq!(shown(&vm), want);
         let same = r#"{"cpu_reclaim":"disabled","reclaim":"moderate","ipa_granule":"4k","resolution":"host","notch":"avoid","edge_hold":"standard","metal_transport":false,"network":{"mode":"nat"},"tpm":false,"machine":"acpi","nested_virt":false,"snd_short_steps":true}"#;
@@ -1840,6 +1961,58 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
         let now = read(vm.0.path()).unwrap();
         assert_eq!((now.network, now.ssh_port), (Net::Nat, 2240));
         assert!(!vm.toml().contains("uplink"));
+    }
+
+    #[test]
+    fn a_vm_has_folders_of_the_mac() {
+        let vm = Vm::new();
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("My files")).unwrap();
+        std::fs::write(at("file"), "").unwrap();
+        std::os::unix::fs::symlink(at("My files"), at("link")).unwrap();
+        let share = |name: &str, path: &Path, ro: bool| serde_json::json!({"name": name, "path": path, "read_only": ro});
+        let set = |shares: &[serde_json::Value]| {
+            vm.change(&serde_json::json!({"shares": shares}).to_string())
+        };
+        let now = || read(vm.0.path()).unwrap().shares;
+        set(&[]).unwrap();
+        assert_eq!(vm.toml(), TOML, "nothing changed");
+
+        let good = at("My files");
+        set(&[share("files", &good, true), share("rw", &good, false)]).unwrap();
+        assert!(now().iter().all(|s| s.problem.is_none()));
+        assert_eq!(now().len(), 2);
+        assert!(now()[0].share.read_only && !now()[1].share.read_only);
+        let text = vm.toml();
+        for (name, path) in [
+            ("a b", &good),
+            ("", &good),
+            (&"x".repeat(30), &good),
+            ("a", &at("none")),
+            ("a", &at("file")),
+            ("a", &at("link")),
+            ("a", &PathBuf::from("disks")),
+        ] {
+            assert!(set(&[share(name, path, true)]).is_err(), "{name} {path:?}");
+        }
+        let twice = [share("a", &good, true), share("a", &good, false)];
+        assert!(set(&twice).is_err());
+        assert_eq!(vm.toml(), text);
+
+        // One that is not there now can stay, and is said to be a problem.
+        std::fs::rename(&good, at("away")).unwrap();
+        set(&[share("files", &good, false)]).unwrap();
+        assert!(now().len() == 1 && now()[0].problem.is_some());
+        set(&[]).unwrap();
+        assert!(now().is_empty() && !vm.toml().contains("share"));
+
+        // One limina wrote without a name has the name limina gives it.
+        let old = format!("{TOML}\n[[share]]\npath = \"/Users/me/My files\"\n");
+        assert_eq!(
+            read(Vm::with(&old).0.path()).unwrap().shares[0].share.name,
+            "My-files"
+        );
     }
 
     #[test]
