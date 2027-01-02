@@ -441,7 +441,14 @@ limina could learn it shows a dash until it does. Its logo is before the VM's na
 Linux without one here.
 
 A VM's summary charts its CPU and memory over the last hour or day, and a server's those of its VMs
-together, from what limina records while they run. **Suspend** writes a VM's session to the disk, and
+together, from what limina records while they run.
+
+The **Memory** of a VM is what its guest says its programs use, out of what the VM has. Linux fills
+most of the rest with files it read, which it gives up when it needs the room. What the VM **takes of
+the Mac** is another figure: those files too, and the graphics and devices it takes to run it. So it
+can be more than the VM's own memory. The chart, and the memory of a server, are of that one.
+
+**Suspend** writes a VM's session to the disk, and
 its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
 woken again.
 
