@@ -42,7 +42,7 @@ use crate::{settings, snapshots};
 
 /// How much is sent at once. It is not to be more than `servers` takes for an answer, nor take a slow
 /// connection longer than it waits for one.
-const PIECE: u64 = if cfg!(test) { 64 << 10 } else { 2 << 20 };
+pub const PIECE: u64 = if cfg!(test) { 64 << 10 } else { 2 << 20 };
 /// The most of a request: a piece, or the list of them all.
 pub const LARGEST: usize = 5 << 20;
 /// The most pieces of one VM: 16 TiB of them.

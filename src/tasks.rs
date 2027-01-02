@@ -556,6 +556,8 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
         ["vms", "alerts"] if method == Method::POST => ("Change alerts", None),
         ["vms", "alerts", "test"] if method == Method::POST => ("Test alerts", None),
+        ["vms", "images"] if method == Method::POST => ("Upload image", None),
+        ["vms", "images", "delete"] if method == Method::POST => ("Delete image", None),
         ["vms", "storage", _] if method == Method::POST => ("Delete downloaded images", None),
         ["vms", id, "snapshots"] if method == Method::POST => {
             ("Take snapshot", Some(id.to_string()))
@@ -727,11 +729,16 @@ pub async fn record(
             app.tasks.end(id, Some(why.unwrap_or(&text)));
             return Response::from_parts(parts, Body::from(body));
         }
-        if job.what == "Create VM" && response.status() == StatusCode::ACCEPTED {
+        let goes_on = response.status() == StatusCode::ACCEPTED && job.what == "Create VM";
+        if goes_on || job.what == "Upload image" {
             let (parts, body) = response.into_parts();
             let body = to_bytes(body, 64 << 10).await.unwrap_or_default();
             let said: Value = serde_json::from_slice(&body).unwrap_or_default();
-            let long = Long::Making(said["making"].as_str().unwrap_or_default().into());
+            let token = |key: &str| said[key].as_str().unwrap_or_default().to_string();
+            let long = match goes_on {
+                true => Long::Making(token("making")),
+                false => Long::Upload(token("uploading")),
+            };
             tokio::spawn(async move {
                 let error = long.follow(&app, job.server.as_deref(), id).await;
                 app.tasks.end(id, error.as_deref());
@@ -800,6 +807,7 @@ enum Long {
     /// A VM being made from this VM's backup.
     FromBackup(String, String),
     Making(String),
+    Upload(String),
     /// The backup being made of the VM with this id.
     Backup(String),
 }
@@ -820,6 +828,10 @@ impl Long {
                     app.control.making(token).map_err(why)?,
                 )?);
             }
+            (Self::Upload(token), None) => {
+                return Ok(serde_json::to_value(app.uploads.look(token).map_err(why)?)?);
+            }
+            (Self::Upload(token), Some(_)) => format!("/api/vms/images/{token}"),
             (Self::Backup(id), None) => {
                 return Ok(serde_json::to_value(backups::look(app, id).map_err(why)?)?);
             }

@@ -25,6 +25,7 @@ mod space;
 mod tasks;
 mod transfer;
 mod tries;
+mod uploads;
 mod usage;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
@@ -328,6 +329,7 @@ async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How)
     backups::keep_making(shared.clone());
     alerts::keep_watching(shared.clone());
     transfer::clear_left(shared.clone());
+    uploads::clear_left(shared.control.uploads());
     if at_login {
         tokio::spawn(tasks::start_chosen(shared.clone()));
     }

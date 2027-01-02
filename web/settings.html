@@ -99,7 +99,7 @@
   <h2 id="enter-title" class="text-heading wrap-anywhere"></h2>
   <form id="enter-form" method="dialog" class="form mt-4 grid gap-1">
     <label id="enter-label" for="enter-value" class="label"></label>
-    <div class="flex items-center gap-2"><input id="enter-value" class="field" required autocomplete="off" spellcheck="false" aria-describedby="enter-hint"><span id="enter-unit"></span></div>
+    <div class="flex items-center gap-2"><input id="enter-value" class="field" required autocomplete="off" spellcheck="false" list="enter-choices" aria-describedby="enter-hint"><datalist id="enter-choices"></datalist><span id="enter-unit"></span></div>
     <p id="enter-hint" class="hint"></p>
     <p id="enter-warning" class="pending" role="status"></p>
     <div class="dialog-actions mt-4"><button type="button" id="enter-cancel" class="btn">Cancel</button><button id="enter-go" class="btn btn-primary"></button></div>

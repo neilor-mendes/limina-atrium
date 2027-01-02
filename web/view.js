@@ -354,10 +354,7 @@ function serverPageOf(site, route, picked, over) {
   const note = site.offline && offlineNote(site);
   const list = site.vms.map((vm) => [site, vm]);
   if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && may(site.role, "administrator") && site.id, over.only))];
-  if (route.tab === "images") {
-    const how = h("p", { class: "p-4 text-muted" }, "Atrium offers the ISOs of the folder it was started with, as in ", h("code", null, "atrium serve --images ~/Downloads"), ". A new VM can have any other ISO of that Mac by its path.");
-    return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
-  }
+  if (route.tab === "images") return [top, scroll(key, note, imagesOf(site, over.uploads))];
   if (route.tab === "storage") return [top, scroll(key, note, storageOf(site, over.room))];
   if (route.tab === "alerts" && may(site.role, "administrator")) return [top, scroll(key, note, alertsOf(site, over.alerts))];
   const { cpu, held } = used(site);
@@ -409,6 +406,24 @@ function guestOf(site, vm) {
     facts([["Agent", told], ["Host name", hostname], ["Kernel", kernel], ...nics.map((n) => [n.name, n.addresses.join(", ")])]),
     !agent && h("p", { class: "hint px-4 pb-4" }, "With Limina's agent, a guest says here how full its disks are and what its addresses are, and can be shut down more reliably."),
     full.length > 0 && table(["Disk in the guest", "Used"], full));
+}
+
+// The ISOs a server offers for new VMs. `uploads` are those on their way there from this page.
+function imagesOf(site, uploads) {
+  // An older Atrium there tells only their names, and takes none.
+  const { images, isos } = site;
+  const makes = Boolean(isos) && !site.offline && may(site.role, "administrator");
+  const list = isos || (images || []).map((name) => ({ name }));
+  const coming = uploads.filter((one) => one.site === site);
+  const named = (name) => h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), h("span", { class: "wrap-anywhere whitespace-normal" }, name));
+  const rows = [
+    ...coming.map((one) => row(`coming ${one.name}`, [named(one.name), one.error ? h("span", { class: "text-danger wrap-anywhere whitespace-normal", role: "alert" }, one.error) : `${gb(one.sent)} of ${gb(one.size)}`, h("div", { class: "flex justify-end" }, button(one.error ? "Dismiss" : "Cancel", "", "", { "data-do": "stop-upload", "data-upload": one.id, "aria-label": `${one.error ? "Dismiss" : "Cancel"} ${one.name}` }))])),
+    ...list.map((iso) => row(iso.name, [named(iso.name), iso.bytes === undefined ? "" : gb(iso.bytes), makes && iso.uploaded && h("div", { class: "flex justify-end" }, button("Delete…", "", "btn-danger", { "data-do": "drop-image", "data-site": site.id, "data-image": iso.name, "aria-label": `Delete ${iso.name}` }))])),
+  ];
+  return [h("section", { class: "panel", "data-key": "installers" }, h("h2", { class: "panel-title" }, "Installer images"),
+    makes && h("div", { class: "border-b border-line p-2" }, button("Upload ISO…", "plus", "", { "data-do": "upload-image", "data-site": site.id })),
+    rows.length ? table(["Name", "Size", h("span", { class: "sr-only" }, "Actions")], rows) : h("p", { class: "p-4 text-muted" }, "There are none yet.")),
+  h("p", { class: "hint", "data-key": "about" }, `They are offered for a new VM on ${site.name}.`, makes && " An upload goes on while this page is open. ISOs of a folder on that Mac are here too if Atrium is started with it, as in ", makes && h("code", null, "atrium serve --images ~/Downloads"), makes && ".")];
 }
 
 // What a VM was, to go back to. `shots` is { list, error }, with no list until it is known.

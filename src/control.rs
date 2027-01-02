@@ -28,6 +28,7 @@ use crate::limina::{self, State, Vm};
 use crate::mac::{self, Mac};
 use crate::settings::{self, Change, Drive, Forward, SerialConsole, Settings};
 use crate::snapshots::{self, Aside, Snapshot};
+use crate::uploads::Iso;
 use crate::usage::{self, Series, Span};
 
 const INSTALLED: &str = "/Applications/Limina.app/Contents/MacOS/limina";
@@ -93,6 +94,8 @@ pub struct Control {
     /// The folder whose ISOs a new VM may have without limina asking on the Mac: whoever started
     /// Atrium named it for that.
     images: Option<PathBuf>,
+    /// Where those go that are sent from a browser.
+    uploads: PathBuf,
     trash: fn(&Path) -> Result<()>,
     /// The supervisors asked to stop, by VM. A second ordinary stop would reach the supervisor as
     /// a second SIGTERM, which it takes as "kill the guest now". Held while a request is carried
@@ -183,6 +186,8 @@ impl Making {
 #[derive(Debug, Serialize)]
 pub struct Means {
     images: Vec<String>,
+    /// The same with what else is known of them.
+    isos: Vec<Iso>,
     systems: &'static [Image],
     mac: Mac,
 }
@@ -206,6 +211,7 @@ impl Control {
             limina,
             library,
             images,
+            uploads: PathBuf::new(),
             trash,
             asked: Mutex::default(),
             editing: Mutex::default(),
@@ -231,8 +237,10 @@ impl Control {
         let library = self.library();
         // It is made with the first VM.
         let there = library.ancestors().find(|p| p.is_dir());
+        let isos = self.isos()?;
         Ok(Means {
-            images: self.images()?,
+            images: isos.iter().map(|i| i.name.clone()).collect(),
+            isos,
             systems: catalogue::IMAGES,
             mac: Mac::now(there.unwrap_or(&library)),
         })
@@ -243,21 +251,49 @@ impl Control {
         alerts::free_at(&self.library())
     }
 
-    /// The ISOs in the images folder itself. A link is not one: it may lead out of it.
-    fn images(&self) -> Result<Vec<String>> {
-        let Some(dir) = &self.images else {
-            return Ok(Vec::new());
-        };
-        let listing = std::fs::read_dir(dir)
-            .with_context(|| format!("reading the images folder {}", dir.display()))?;
-        let mut names: Vec<String> = listing
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.to_lowercase().ends_with(".iso") && !n.starts_with('.'))
-            .collect();
-        names.sort_by_key(|n| n.to_lowercase());
-        Ok(names)
+    pub fn set_uploads(&mut self, folder: PathBuf) {
+        self.uploads = folder;
+    }
+
+    pub fn uploads(&self) -> &Path {
+        &self.uploads
+    }
+
+    /// The ISOs in the images folder itself, and those uploaded. A link is not one: it may lead out
+    /// of it.
+    pub fn isos(&self) -> Result<Vec<Iso>> {
+        let mut all: Vec<Iso> = Vec::new();
+        for (dir, uploaded) in [
+            (self.images.as_deref(), false),
+            (Some(&*self.uploads), true),
+        ] {
+            let Some(dir) = dir else { continue };
+            let listing = match std::fs::read_dir(dir) {
+                // It is made with the first.
+                Err(e) if uploaded && e.kind() == std::io::ErrorKind::NotFound => continue,
+                listing => listing
+                    .with_context(|| format!("reading the images folder {}", dir.display()))?,
+            };
+            for entry in listing.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let about = entry.metadata().ok().filter(|m| m.is_file());
+                let Some(about) = about else { continue };
+                let is_one = name.to_lowercase().ends_with(".iso") && !name.starts_with('.');
+                // A name says which one is meant.
+                if is_one && all.iter().all(|i| i.name != name) {
+                    all.push(Iso {
+                        path: entry.path(),
+                        bytes: about.len(),
+                        name,
+                        uploaded,
+                    });
+                }
+            }
+        }
+        all.sort_by_key(|i| i.name.to_lowercase());
+        Ok(all)
     }
 
     /// Make a VM, stopped. Nothing is left of one that could not be made as asked.
@@ -287,14 +323,11 @@ impl Control {
             None | Some(Installer::Cloud(_)) => None,
             Some(Installer::Path(path)) => Some(path),
             Some(Installer::Image(image)) => {
-                let dir = self
-                    .images
-                    .as_ref()
-                    .filter(|_| self.images().is_ok_and(|i| i.contains(&image)));
-                let dir = dir.with_context(|| {
+                let iso = self.isos()?.into_iter().find(|i| i.name == image);
+                let iso = iso.with_context(|| {
                     format!("There is no image named {image} in the images folder.")
                 })?;
-                command.arg("--cdrom").arg(dir.join(&image));
+                command.arg("--cdrom").arg(iso.path);
                 None
             }
         };

@@ -145,6 +145,10 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/{id}/backups` | its schedule, its backups, newest first, and what one being made is at |
 | `POST /api/vms/{id}/backups/schedule` | body `{"weekday": 6, "hour": 2, "minute": 0, "keep": 7, "folder": "/Volumes/Backup", "shut_down": true}`; 0 is Sunday, and without `weekday` it is every day |
 | `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
+| `POST /api/vms/images` | body `{"name": "debian.iso", "size": 123456789}` begins an upload; answers `uploading`, a token, and `piece`, a size |
+| `PUT /api/vms/images/{token}/pieces/{n}` | the bytes of each piece of that size, in order from 0; the last has the rest |
+| `POST /api/vms/images/{token}/end` | body `{"done": true}` keeps it, `false` gives it up; `GET /api/vms/images/{token}` says how it goes |
+| `POST /api/vms/images/delete` | body `{"name": "debian.iso"}`, one that was uploaded |
 | `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
 | `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
 | `GET`, `POST /api/vms/{id}/backups/{backup}/vm` | body `{"name": "web-restored"}` makes another VM of it; `GET` says how that is going, or went |
@@ -230,8 +234,14 @@ With an ISO and no window the
 installation runs on the serial console, which Debian's installer can do; one with only a graphical
 installer needs **Window** on, and someone at the Mac.
 
+**Upload ISO…**, in a server's **Installer images**, sends one from the computer the browser is on to
+that server, also to another Mac. It goes on while the page is open, and is kept in `images`, beside
+the keys, until it is deleted there. A new VM can be made with it, and an existing one have it as a
+CD-ROM.
+
 Before a VM first starts with a file from outside its folder, an administrator has to agree to it,
-here or on the Mac. For installers that need no asking, name a folder of ISOs when starting Atrium:
+here or on the Mac. An uploaded ISO a VM is made with needs no asking. For a folder of others that
+need none, name it when starting Atrium:
 
 ```sh
 atrium serve --images ~/ISOs

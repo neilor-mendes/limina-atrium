@@ -713,13 +713,14 @@ function describe(d) {
 
 // Ask for one value in a dialog. Answers it, or null. `check` says what is wrong with it, and
 // `warn` what to think of.
-function enter({ title, label, value = "", placeholder = "", unit = "", hint, go, check, warn }) {
+function enter({ title, label, value = "", placeholder = "", unit = "", hint, go, check, warn, choices: offered = [] }) {
   const input = $("enter-value");
   $("enter-title").textContent = title;
   $("enter-label").textContent = label;
   $("enter-unit").textContent = unit;
   $("enter-hint").textContent = hint;
   $("enter-go").textContent = go;
+  $("enter-choices").replaceChildren(...offered.map((one) => new Option(one)));
   Object.assign(input, { value, placeholder, inputMode: unit ? "numeric" : "text" });
   input.oninput = () => {
     const text = input.value.trim();
@@ -752,9 +753,12 @@ async function growDisk(d) {
 
 async function enterPath(what, title, go, done) {
   const cd = what === "cd";
+  // Those the server offers can be chosen. An older one does not say where they are.
+  const isos = cd ? (await call("GET", `${vm.list}/new`).catch(() => ({}))).isos || [] : [];
   const path = await enter({
+    choices: isos.map((iso) => iso.path),
     title, go, label: cd ? "ISO image on the Mac" : "Disk image on the Mac", placeholder: cd ? "/Users/me/Downloads/debian.iso" : "/Users/me/data.raw",
-    hint: cd ? "Its whole path. The guest can only read it." : "Its whole path. The guest can write to it, and it stays where it is.",
+    hint: cd ? `Its whole path${isos.length ? ", or one of the installer images there" : ""}. The guest can only read it.` : "Its whole path. The guest can write to it, and it stays where it is.",
     check: (text) => (text.startsWith("/") ? "" : "Type the whole path, starting with /."),
   });
   if (path) done(path);

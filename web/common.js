@@ -150,7 +150,7 @@ const STATES = {
 };
 
 // Ask something that has to be answered first. Answers "yes", "other", or "" for cancel.
-function ask(title, text, yes, { danger = false, other = "" } = {}) {
+function ask(title, text, yes, { danger = false, other = "", only = false } = {}) {
   const dialog = element("dialog", "dialog max-w-md");
   const heading = element("h2", "text-heading wrap-anywhere", title);
   heading.id = "ask-title";
@@ -163,7 +163,7 @@ function ask(title, text, yes, { danger = false, other = "" } = {}) {
     form.append(at);
     return at;
   };
-  button("", "Cancel", "").autofocus = true;
+  if (!only) button("", "Cancel", "").autofocus = true;
   if (other) button("other", other, "btn-danger");
   button("yes", yes, danger ? "btn-destroy" : "btn-primary");
   dialog.append(heading, element("p", "mt-2 mb-6 wrap-anywhere whitespace-pre-wrap text-muted", text), form);

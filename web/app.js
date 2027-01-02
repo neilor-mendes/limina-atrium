@@ -48,6 +48,7 @@ class Site {
     this.offline = "";
     this.mac = null;
     this.images = null;
+    this.isos = null;
     // What is under way or went wrong here, by VM. The server does not know either.
     this.busy = new Map();
     this.failed = new Map();
@@ -98,6 +99,7 @@ class Site {
     if (!means || this.asking < 0) return;
     this.mac = means.mac;
     this.images = means.images;
+    this.isos = means.isos;
     draw();
   }
 
@@ -448,6 +450,81 @@ async function lookRoom(site, now = false) {
   }
   draw();
 }
+
+// The ISOs on their way from this page to a server: {id, site, name, size, sent, error}.
+let uploads = [];
+let lastUpload = 0;
+function pickImage(at) {
+  const input = $("iso-file");
+  input.value = "";
+  input.onchange = () => input.files[0] && upload(siteOf(at.dataset.site), input.files[0]);
+  input.click();
+}
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+async function sendPiece(path, bytes) {
+  for (let tries = 1; ; tries++) {
+    let answer = null;
+    try {
+      answer = await fetch(path, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: bytes });
+    } catch (e) {
+      // A connection that broke may be back, but a file that changed or is gone is not.
+      if (tries >= 8) throw new Error("The connection broke.");
+    }
+    if (answer?.ok) return;
+    if (answer && (answer.status !== 502 || tries >= 8)) {
+      const said = await answer.json().catch(() => ({}));
+      const message = said.error || `The server answered ${answer.status}.`;
+      throw answer.status === 401 ? new SignedOut(message) : new Error(message);
+    }
+    await wait(1000 * tries);
+  }
+}
+async function upload(site, file) {
+  const one = { id: String(++lastUpload), site, name: file.name, size: file.size, sent: 0, error: "" };
+  uploads = [...uploads.filter((other) => !(other.error && other.site === site && other.name === file.name)), one];
+  draw();
+  let path = "";
+  const going = () => uploads.includes(one);
+  try {
+    const { uploading, piece } = await call("POST", `${site.base}/images`, { name: file.name, size: file.size });
+    path = `${site.base}/images/${uploading}`;
+    lookTasks();
+    for (let n = 0; n * piece < file.size && going(); n++) {
+      const bytes = await file.slice(n * piece, (n + 1) * piece).arrayBuffer().catch(() => {
+        throw new Error("The file could not be read.");
+      });
+      await sendPiece(`${path}/pieces/${n}`, bytes);
+      one.sent = Math.min(file.size, (n + 1) * piece);
+      draw();
+    }
+    await call("POST", `${path}/end`, { done: going() });
+    uploads = uploads.filter((other) => other !== one);
+  } catch (e) {
+    if (path) call("POST", `${path}/end`, { done: false }).catch(() => {});
+    one.error = e.message.endsWith(" 404.") || e.message.endsWith(" 405.") ? `The Atrium of ${site.name} is too old to take images. Update it there.` : why(e);
+    if (e instanceof SignedOut) show(false);
+  }
+  await site.look();
+  draw();
+  lookTasks();
+}
+const stopUpload = (at) => {
+  uploads = uploads.filter((one) => one.id !== at.dataset.upload);
+  draw();
+};
+addEventListener("beforeunload", (event) => uploads.some((one) => !one.error) && event.preventDefault());
+async function dropImage(at) {
+  const [site, name] = [siteOf(at.dataset.site), at.dataset.image];
+  if (!(await ask(`Delete ${name}?`, `It is deleted from ${site.name}, and no longer offered for new VMs. This cannot be undone.`, "Delete", { danger: true }))) return;
+  try {
+    await call("POST", `${site.base}/images/delete`, { name });
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    await ask(`${name} was not deleted`, why(e), "OK", { only: true });
+  }
+  await site.look();
+  lookTasks();
+}
 async function forgetImages(at) {
   const site = siteOf(at.dataset.site);
   const text = `This frees ${gb(room.space.images.bytes)}. The VMs there are stay as they are. The next new VM with a system on it takes longer, as its image is downloaded again.`;
@@ -504,7 +581,7 @@ function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts });
+const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts, uploads });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -702,6 +779,9 @@ const DO = {
   "go-back": goBack,
   "drop-shot": dropShot,
   "forget-images": forgetImages,
+  "upload-image": pickImage,
+  "stop-upload": stopUpload,
+  "drop-image": dropImage,
   "test-alert": testAlert,
   "stop-copying": (at) => call("POST", `/api/transfers/${at.dataset.task}/cancel`).catch(() => {}).then(lookTasks),
   older: () => lookLog(true),

@@ -606,6 +606,17 @@ impl Definition {
         all.filter_map(|f| Forward::from(f)).collect()
     }
 
+    /// Whether it has the file as a CD-ROM.
+    pub fn reads(&self, bundle: &Path, file: &Path) -> bool {
+        let mut cdroms = self.cdroms.iter();
+        cdroms.any(|c| {
+            bundle
+                .join(&c.path)
+                .canonicalize()
+                .is_ok_and(|at| at == file)
+        })
+    }
+
     /// Every drive in the order limina has the VM try them: those `[boot] order` names, then the
     /// others, the disks before the CD-ROMs.
     fn order(&self) -> Vec<Place> {
