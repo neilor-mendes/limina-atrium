@@ -383,6 +383,22 @@ function drivesOf(settings) {
   }));
 }
 
+// What the agent in a VM says of its guest. A server whose limina does not say has no such part.
+function guestOf(site, vm) {
+  const { agent, hostname, kernel, disks, nics } = vm.guest;
+  const about = { "data-vm": named(site, vm), disabled: site.busy.has(vm.id) || Boolean(site.offline) };
+  const version = agent?.name.split("/")[1];
+  const says = { current: "up to date", other: "Limina has another version", old: "too old to update from here" };
+  const told = agent ? [version, says[agent.standing]].filter(Boolean).join(", ") : "Not connected";
+  const act = canMake(vm) && (agent?.standing === "other" ? button("Update Agent", "", "", { "data-do": "update-agent", ...about }) : (!agent || agent.standing === "old") && button("Install Agent…", "", "", { "data-do": "install-agent", ...about }));
+  const full = disks.map((d) => row(d.mount, [d.mount, small(d.used_mib, d.total_mib, `${gb(d.used_mib * 2 ** 20)} of ${gb(d.total_mib * 2 ** 20)}`)]));
+  return h("section", { class: "panel", "data-key": "guest" },
+    h("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-line pr-2" }, h("h2", { class: "panel-title border-0" }, "Guest"), act),
+    facts([["Agent", told], ["Host name", hostname], ["Kernel", kernel], ...nics.map((n) => [n.name, n.addresses.join(", ")])]),
+    !agent && h("p", { class: "hint px-4 pb-4" }, "With Limina's agent, a guest says here how full its disks are and what its addresses are, and can be shut down more reliably."),
+    full.length > 0 && table(["Disk in the guest", "Used"], full));
+}
+
 // What a VM was, to go back to. `shots` is { list, error }, with no list until it is known.
 function snapshotsOf(site, vm, { list, error }) {
   const key = named(site, vm);
@@ -463,6 +479,7 @@ function vmPage(site, vm, route, settings, over) {
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU", vm.usage?.cpu_permille || 0, 1000, vm.usage ? "of the Mac" : "Not running"), gauge("Memory", held, bytes, vm.usage ? `${gb(held)} of ${sizeOf(vm.memory)}` : "Not running"), gauge("Disks", taken, room, settings ? `${gb(taken)} of ${gb(room)}` : "")),
       performanceOf("Performance", over.usage, { ...over, bytes }),
+      vm.guest && vm.state === "running" && guestOf(site, vm),
       settings && panel("Drives", drivesOf(settings))),
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
       h("section", { class: "panel overflow-hidden" },

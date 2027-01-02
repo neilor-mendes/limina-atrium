@@ -130,6 +130,8 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
+| `POST /api/vms/{id}/agent` | have limina put its own agent in the place of the running guest's |
+| `GET /api/vms/{id}/agent` | the command that installs it over SSH, for a guest without one |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
@@ -227,6 +229,12 @@ atrium serve --images ~/ISOs
 
 The ISOs in it are offered by name, and limina does not ask about a VM made with one: whoever holds
 a key may use everything in that folder, so keep only installers there.
+
+A running VM's Summary has what limina's agent in it says: how full the guest's disks are, its
+addresses and its kernel. **Update Agent** is there when limina has another build of the agent than
+the guest: the guest tries the new one out before it takes the old one's place. For a guest without
+an agent, or with one from before it could be updated, **Install Agent…** shows a command to run in
+Terminal on that Mac. It takes a limina with `limina agent`.
 
 **Clone…**, in Actions or with the right button on a VM, makes another VM like a stopped one. It has
 a copy of every disk the VM writes to, those outside its folder too; on the library's own volume

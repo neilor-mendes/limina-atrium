@@ -41,6 +41,8 @@ const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } els
 type Fetch = fn(&Image, &dyn Fn(String)) -> Result<PathBuf>;
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
+/// How long the guest may take to try a new agent, and that one to connect.
+const AGENT_WAIT: Duration = Duration::from_secs(60);
 /// How long a clone may take to be over before it is answered as under way.
 const CLONE_WAIT: Duration = Duration::from_secs(5);
 /// How much of what the command printed goes into an error.
@@ -857,6 +859,44 @@ impl Control {
         Ok(limina::read(&vm.path))
     }
 
+    /// Have limina put its own agent in the place of the guest's.
+    pub fn update_agent(&self, id: &str) -> Result<Vm, Refusal> {
+        let vm = self.find(id)?;
+        let agent = vm.guest.as_ref().and_then(|g| g.agent.as_ref());
+        let why = match agent.map(|a| a.standing.as_str()) {
+            Some("other") => None,
+            Some("current") => Some("'s agent is up to date already"),
+            Some("old") => Some("'s agent is too old to be updated from here: install a new one"),
+            Some(_) => Some("'s agent cannot be updated: the Limina on that Mac has none to give"),
+            None => Some(" has no agent that is connected"),
+        };
+        if let Some(why) = why {
+            return Err(Refusal::Conflict(format!("{}{why}.", vm.name)));
+        }
+        let mut command = Command::new(&self.limina);
+        command.arg("agent").arg(&vm.path).arg("--update");
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, AGENT_WAIT, || false)
+            .map_err(|e| Refusal::Conflict(format!("{e:#}").replace("update-agent: ", "")))?;
+        Ok(limina::read(&vm.path))
+    }
+
+    /// What installs the agent in a guest over SSH, to be run in a terminal on this Mac: ssh and
+    /// sudo may ask for passwords, which are not Atrium's to see.
+    pub fn agent_command(&self, id: &str) -> Result<String, Refusal> {
+        let vm = self.find(id)?;
+        let quoted = |path: &Path| {
+            let text = path.to_string_lossy();
+            let fine = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            match text.chars().all(fine) {
+                true => text.into_owned(),
+                false => format!("'{}'", text.replace('\'', r"'\''")),
+            }
+        };
+        let (limina, path) = (quoted(&self.limina), quoted(&vm.path));
+        Ok(format!("{limina} agent {path} --install USER"))
+    }
+
     /// How much the volume the VMs are on holds, and how much of it is free.
     pub fn room(&self) -> (Option<u64>, Option<u64>) {
         let library = self.library();
@@ -1140,6 +1180,22 @@ if ($verb eq 'create') {
         control.go_back("u", &then.id).unwrap();
         control.remove_snapshot("u", &then.id).unwrap();
         assert_eq!(control.snapshots("u").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_command_for_an_agent_can_be_pasted() {
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "Ana's vm", "u");
+        let control = fake(lib.path());
+        let command = control.agent_command("u").unwrap();
+        assert!(
+            command.ends_with(r"/Ana'\''s vm.liminavm' --install USER"),
+            "{command}"
+        );
+        match control.update_agent("u") {
+            Err(Refusal::Conflict(why)) => assert!(why.contains("no agent"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

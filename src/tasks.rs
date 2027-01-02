@@ -575,6 +575,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "delete" => "Move to Trash",
                 "settings" => "Change settings",
                 "forwards" => "Change port forwarding",
+                "agent" => "Update agent",
                 "login" => "Change start at login",
                 "labels" => "Change folder and tags",
                 "template" => "Change template",

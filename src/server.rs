@@ -275,6 +275,7 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
         .route("/api/vms/{id}/forwards", post(set_forwards))
+        .route("/api/vms/{id}/agent", get(agent_command).post(update_agent))
         .route("/api/me", get(access::me))
         .route("/api/keys", get(access::list).post(access::create))
         .route("/api/keys/role", post(access::change))
@@ -702,6 +703,18 @@ async fn stop(
         .map(Json)
 }
 
+async fn update_agent(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.update_agent(&id)).await.map(Json)
+}
+
+async fn agent_command(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let command = blocking(app, move |c| c.agent_command(&id)).await?;
+    Ok(Json(serde_json::json!({ "command": command })))
+}
+
 async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
     blocking(app, move |c| c.suspend(&id)).await.map(Json)
 }
@@ -947,6 +960,8 @@ mod tests {
             ("POST", "/api/vms/new", Role::Administrator),
             ("POST", "/api/transfers", Role::Administrator),
             ("POST", "/api/vms/no/forwards", Role::Administrator),
+            ("GET", "/api/vms/no/agent", Role::Administrator),
+            ("POST", "/api/vms/no/agent", Role::Administrator),
             ("POST", "/api/transfers/1/cancel", Role::Administrator),
             ("POST", "/api/vms/transfer/send", Role::Administrator),
             ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),

@@ -127,6 +127,19 @@
     </div>
   </form>
 </dialog>
+<dialog id="agent" class="dialog max-w-lg" aria-labelledby="agent-title">
+  <h2 id="agent-title" class="text-heading wrap-anywhere"></h2>
+  <div class="mt-2 grid gap-3">
+    <p id="agent-where" class="text-muted"></p>
+    <div class="flex items-start gap-2">
+      <code id="agent-command" class="block min-w-0 flex-1 p-2 wrap-anywhere"></code>
+      <button type="button" id="agent-copy" class="btn btn-icon" data-icon="copy" aria-label="Copy the command" title="Copy"></button>
+    </div>
+    <p id="agent-copied" class="hint" role="status"></p>
+    <p class="hint">It uses SSH, and asks there for the guest's passwords. The guest needs systemd. Later versions can be installed from here.</p>
+    <div class="dialog-actions"><button type="button" id="agent-done" class="btn btn-primary">Done</button></div>
+  </div>
+</dialog>
 <dialog id="keying" class="dialog max-w-md" aria-labelledby="keying-title">
   <h2 id="keying-title" class="text-heading wrap-anywhere"></h2>
   <form id="keying-form" class="form mt-4 grid gap-4">

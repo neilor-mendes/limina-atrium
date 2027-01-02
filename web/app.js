@@ -632,6 +632,11 @@ const DO = {
   menu: openMenu,
   start: (at) => start(...namedBy(at)),
   stop: (at) => stop(...namedBy(at)),
+  "update-agent": (at) => {
+    const [site, vm] = namedBy(at);
+    site.act(vm.id, "agent", "Updating the agent");
+  },
+  "install-agent": (at) => installAgent(...namedBy(at)),
   pick: (at) => (at.checked ? picked.add(at.dataset.vm) : picked.delete(at.dataset.vm), draw()),
   "pick-all": (at) => {
     for (const one of $("main").querySelectorAll('[data-do="pick"]:not(:disabled)')) at.checked ? picked.add(one.dataset.vm) : picked.delete(one.dataset.vm);
@@ -1058,6 +1063,23 @@ async function copy(from, said) {
     $(said).textContent = "The browser did not allow copying: select the text instead.";
   }
 }
+// An agent gets into a guest over SSH, whose passwords are for a terminal to ask for.
+async function installAgent(site, vm) {
+  $("agent-title").textContent = `Install the agent in ${vm.name}`;
+  $("agent-where").textContent = `Run this in Terminal on ${site.name}, with the name of a user of the guest who may use sudo in place of USER:`;
+  $("agent-copied").textContent = "";
+  $("agent-command").textContent = "…";
+  $("agent").showModal();
+  try {
+    $("agent-command").textContent = (await call("GET", site.path(vm.id, "agent"))).command;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("agent-command").textContent = why(e);
+  }
+}
+$("agent-copy").onclick = () => copy("agent-command", "agent-copied");
+$("agent-done").onclick = () => $("agent").close();
+
 $("copy-command").onclick = () => copy("key-command", "copied");
 $("keying-copy").onclick = () => copy("keying-secret", "keying-copied");
 
