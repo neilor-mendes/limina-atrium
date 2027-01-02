@@ -2,11 +2,23 @@
 
 # Atrium
 
-A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version
-lists them, makes and deletes them, starts, resumes and stops them, changes their settings and drives, and shows
-their serial console, from a browser on the same Mac.
+A browser UI for the [limina](https://github.com/liminavm/limina) VMs on one Mac or several. From a
+browser, on the same Mac or another machine, it can:
 
-It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build.
+- make VMs, from Debian, Ubuntu or Fedora images, an ISO, or another VM, and delete them
+- start, stop and suspend them, by hand, at login or at [set hours](#running-hours)
+- show their [screen as live video](#screen-a-trial), with the clipboard, and their
+  [serial console](#serial-console)
+- change their [hardware](#settings-and-drives): disks, CD-ROMs, network cards, ports and shared folders
+- keep [snapshots](#snapshots) and [backups](#backups), and copy or move VMs to another Mac
+- give each person a [key with a role](#keys), keep a [log](#log), and [notify](#alerts) of trouble
+
+[From a shell](#from-a-shell), `atrium vm` does much of the same for scripts.
+
+It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build. Some
+of it needs a limina newer than its releases: live video and the clipboard, several network cards,
+forwarded ports, a display without a window, and growing a guest's file system. With an older one the
+rest still works, and the screen is shown as pictures.
 
 ```sh
 cargo build --release
@@ -15,6 +27,13 @@ target/release/atrium serve --create-key    # makes a key, prints it once, and s
 
 Open <http://localhost:7345> and sign in with the key. Later, `atrium serve` is enough. VMs go on
 running when Atrium ends, and those started elsewhere are listed and stopped the same.
+
+To update it, build it again and restart it. If it [starts at login](#at-login), that is:
+
+```sh
+cargo build --release
+launchctl kickstart -k gui/$(id -u)/app.limina.atrium
+```
 
 ## Keys
 
@@ -42,9 +61,9 @@ Each key has a role:
 | administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
 
 One made in a terminal is an administrator's unless told otherwise, as are those from before there
-were roles. An administrator also manages them in the page, under **Keys** in the menu at their name, where the last
-administrator's key cannot be taken away. Give people the least that does: a console can show what
-the guest prints, and an operator who types in one may have a root shell there.
+were roles. An administrator also manages them in the page: **Keys** is in the menu at their name, at
+the top right. The last administrator's key cannot be taken away. Give people the least that does: a
+console can show what the guest prints, and an operator who types in one may have a root shell there.
 
 What this does and does not protect:
 
@@ -426,6 +445,9 @@ together, from what limina records while they run. **Suspend** writes a VM's ses
 its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
 woken again.
 
+The name and role at the right of the top bar open a menu with **Keys**, for an administrator, and
+**Sign Out**. On a narrow page it is a picture of a person.
+
 The button at the left of the top bar hides the servers and VMs, for more room, and shows them again.
 
 **Recent tasks**, at the bottom, has the last 200 things asked through this Atrium, of other servers'
@@ -538,6 +560,11 @@ browser's shape. Keys the browser or macOS keeps, such as Command-W, do not reac
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
   ones, the certificate, and the HTTP side.
+- `src/access.rs`: the roles, and what each request needs.
+- `src/cli.rs`: `atrium vm` and `atrium api`, which ask a server that runs.
+- `src/login.rs`, `src/hours.rs`: starting at login, and the running hours.
+- `src/alerts.rs`: the notifications on the Mac.
+- `src/catalogue.rs`, `src/uploads.rs`: the system images for new VMs, and the ISOs sent from a browser.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
@@ -547,7 +574,8 @@ browser's shape. Keys the browser or macOS keeps, such as Command-W, do not reac
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
-- `src/screen.rs`: the screen, a trial.
+- `src/screen.rs`: the screen, a trial: limina's video passed on to the page, or pictures, and the
+  clipboard. `web/screen.js` plays it with the browser's own decoder.
 - `web/`: the page, plain files built into the program. The terminal is
   [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
 
