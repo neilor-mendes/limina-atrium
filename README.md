@@ -111,6 +111,37 @@ the fingerprint you compared, and does not send the key to one that shows anothe
   roles does not show its consoles to a viewer, since it could not keep them from typing.
 - The list is in `servers.toml` beside the keys. Servers added to another Atrium are not shown.
 
+## From a shell
+
+`atrium vm` asks an Atrium that runs, as a browser does: what it does is in the log under its key's
+name, and within that key's role. Make it a key of its own:
+
+```sh
+export ATRIUM_KEY=$(atrium key create scripts --role operator)
+
+atrium vm list
+atrium vm start web
+atrium vm snapshot web "before the upgrade"
+atrium vm stop web --wait 60 || atrium vm stop web --force
+atrium vm list --json | jq -r '.[] | select(.state == "running") | .name'
+```
+
+There are also `show`, `suspend`, `clone`, `snapshots` and `backup`; `atrium vm --help` has them all.
+A VM is named by its name or its id. What fails says why on the standard error, and ends with a
+status that is not 0. `--json` prints what the API answers.
+
+`atrium api` asks anything else of what is listed below:
+
+```sh
+atrium api GET /api/vms/storage
+atrium api POST /api/vms/$id/labels '{"folder": "Work", "tags": ["web"]}'
+```
+
+It asks `http://localhost:7345`. Another Mac is named with `--url https://192.168.1.20:7345` and with
+`--fingerprint`, which `atrium fingerprint` says there, or with `ATRIUM_URL` and `ATRIUM_FINGERPRINT`.
+A server that was added to the one that is asked is `--on` and its name. A VM that asks for an
+agreement is not started from here: agree to it in the browser.
+
 ## API
 
 `Authorization: Bearer <key>`. Errors are `{"error": "…"}`.
@@ -536,8 +567,7 @@ and then build Atrium, which carries the file inside it.
 
 ## Next
 
-- Video instead of pictures, for slow connections and for what moves, which needs limina to hand
-  out its encoder's frames as they come.
+- Sound on the Screen page, which needs limina to hand that out as it does the video.
 
 ## License
 
