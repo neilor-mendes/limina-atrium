@@ -99,6 +99,86 @@ pub struct Usage {
     pub cpu_permille: u32,
 }
 
+/// What the agent in a VM says of its guest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Guest {
+    /// `None` while none is connected.
+    pub agent: Option<Agent>,
+    pub hostname: Option<String>,
+    pub kernel: Option<String>,
+    pub disks: Vec<GuestDisk>,
+    pub nics: Vec<GuestNic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Agent {
+    /// As `limina-agent/0.7.0`.
+    pub name: String,
+    /// Beside the one that limina has: `current`, `other`, which limina can replace, `old`, which it
+    /// cannot, or `unknown`.
+    pub standing: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GuestDisk {
+    pub mount: String,
+    pub used_mib: u64,
+    pub total_mib: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GuestNic {
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+impl Guest {
+    /// Fold in one line of limina's, if it is about the guest.
+    fn apply(guest: &mut Option<Self>, key: &str, value: &str) {
+        if !matches!(
+            key,
+            "agent" | "guest-hostname" | "guest-kernel" | "guest-disks" | "guest-nics"
+        ) {
+            return;
+        }
+        let guest = guest.get_or_insert_default();
+        let text = || Some(value.to_string()).filter(|v| v != "none");
+        let items = || value.split('\t').filter(|v| *v != "none");
+        match key {
+            "agent" => {
+                guest.agent = value.split_once(' ').map(|(standing, name)| Agent {
+                    name: name.into(),
+                    standing: standing.into(),
+                });
+            }
+            "guest-hostname" => guest.hostname = text(),
+            "guest-kernel" => guest.kernel = text(),
+            "guest-disks" => {
+                let disk = |item: &str| {
+                    let mut parts = item.splitn(3, ' ');
+                    Some(GuestDisk {
+                        used_mib: parts.next()?.parse().ok()?,
+                        total_mib: parts.next()?.parse().ok()?,
+                        mount: parts.next()?.into(),
+                    })
+                };
+                guest.disks = items().filter_map(disk).collect();
+            }
+            _ => {
+                let nic = |item: &str| {
+                    let (name, all) = item.split_once('=')?;
+                    let addresses = all.split(',').filter(|a| !a.is_empty());
+                    Some(GuestNic {
+                        name: name.into(),
+                        addresses: addresses.map(Into::into).collect(),
+                    })
+                };
+                guest.nics = items().filter_map(nic).collect();
+            }
+        }
+    }
+}
+
 /// What a supervisor says of its VM.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Told {
@@ -111,6 +191,7 @@ struct Told {
     address: Option<String>,
     more_addresses: Vec<Option<String>>,
     usage: Option<Usage>,
+    guest: Option<Guest>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +213,8 @@ pub struct Vm {
     /// On the networks after the first, in their order.
     pub more_addresses: Vec<Option<String>>,
     pub usage: Option<Usage>,
+    /// `None` when it is not up, or from a limina that does not say.
+    pub guest: Option<Guest>,
     /// Why the definition cannot be read.
     pub problem: Option<String>,
     #[serde(skip)]
@@ -179,6 +262,7 @@ pub fn read(path: &Path) -> Vm {
         address: told.address,
         more_addresses: told.more_addresses,
         usage: told.usage,
+        guest: told.guest,
         problem: None,
         path: path.to_path_buf(),
         pid,
@@ -327,7 +411,7 @@ impl Told {
             "cpu-permille" => {
                 self.usage.get_or_insert_default().cpu_permille = value.parse().unwrap_or(0);
             }
-            _ => {}
+            _ => Guest::apply(&mut self.guest, key, value),
         }
     }
 }
@@ -335,6 +419,43 @@ impl Told {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_agent_says_of_its_guest_is_read() {
+        let mut told = Told::default();
+        told.apply("ssh-port 2222");
+        assert_eq!(told.guest, None, "a limina from before says nothing");
+        for line in [
+            "agent none",
+            "guest-hostname none",
+            "guest-disks none",
+            "guest-nics none",
+        ] {
+            told.apply(line);
+        }
+        assert_eq!(told.guest, Some(Guest::default()));
+        for line in [
+            "agent other limina-agent/0.7.0",
+            "guest-hostname web",
+            "guest-kernel 6.12.1",
+            "guest-disks 700 8000 /\t5 bad /x\t1 2 /my data",
+            "guest-nics eth0=10.0.2.15,fd00::1\teth1=",
+        ] {
+            told.apply(line);
+        }
+        let guest = told.guest.unwrap();
+        let agent = guest.agent.unwrap();
+        assert_eq!(
+            (agent.name.as_str(), agent.standing.as_str()),
+            ("limina-agent/0.7.0", "other")
+        );
+        let disks: Vec<_> = (guest.disks.iter())
+            .map(|d| (d.mount.as_str(), d.used_mib, d.total_mib))
+            .collect();
+        assert_eq!(disks, [("/", 700, 8000), ("/my data", 1, 2)]);
+        assert_eq!(guest.nics[0].addresses, ["10.0.2.15", "fd00::1"]);
+        assert!(guest.nics[1].addresses.is_empty());
+    }
 
     #[test]
     fn a_vm_has_a_screen_in_a_window_or_when_limina_says_it_has_a_display() {

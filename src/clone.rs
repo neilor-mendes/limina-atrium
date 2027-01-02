@@ -2,9 +2,9 @@
 
 //! Cloning a VM: another with the same settings and a copy of its disks, and an identity of its own.
 //!
-//! It is in two steps, so that the copy can go to another Mac one day. [`plan`] reads the VM and
-//! says what its clone is made of: a definition, and files by their place in the new bundle.
-//! [`Plan::make`] puts that in a library on this Mac. Another Mac would be sent the same.
+//! It is in two steps, so that the copy can go to another Mac. [`plan`] reads the VM and says what
+//! its clone is made of: a definition, and files by their place in the new bundle. [`Plan::make`]
+//! puts that in a library on this Mac, and `transfer` sends it to another.
 //!
 //! limina asks on the Mac before it starts a VM that was not made there, or that uses something
 //! outside its folder nobody agreed to. So a clone begins as an empty VM that limina made, whose id
@@ -63,6 +63,12 @@ impl Agreed {
         self.reach
             .contains(&format!("disk write {}", disk.display()))
     }
+
+    fn to_read(&self, file: &Path) -> bool {
+        let file = file.display();
+        self.reach.contains(&format!("disk read {file}"))
+            || self.reach.contains(&format!("file {file}"))
+    }
 }
 
 /// What a clone is made of.
@@ -70,20 +76,33 @@ impl Agreed {
 pub struct Plan {
     /// The VM it is of.
     bundle: PathBuf,
-    definition: DocumentMut,
+    /// It goes to another Mac, which has nothing of this one's.
+    elsewhere: bool,
+    pub definition: DocumentMut,
     agreed: Agreed,
     /// Each file, and its place in the new bundle.
-    files: Vec<(PathBuf, PathBuf)>,
+    pub files: Vec<(PathBuf, PathBuf)>,
     /// What it runs, which its clone does too.
-    system: Option<String>,
+    pub system: Option<String>,
 }
 
 /// What a clone of the stopped VM in `bundle` is made of. Without `cdroms` it has none.
 pub fn plan(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
+    plan_for(bundle, cdroms, agreed, false)
+}
+
+/// The same for another Mac. What the VM only reads outside its folder is copied too, and it has no
+/// shared folders, which are this Mac's.
+pub fn plan_for_elsewhere(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
+    plan_for(bundle, cdroms, agreed, true)
+}
+
+fn plan_for(bundle: &Path, cdroms: bool, agreed: Agreed, elsewhere: bool) -> Result<Plan> {
     let (text, _) = settings::definition(bundle)?;
     let mut doc: DocumentMut = text.parse().context("vm.toml does not parse")?;
     let mut plan = Plan {
         bundle: bundle.canonicalize()?,
+        elsewhere,
         definition: DocumentMut::new(),
         agreed,
         files: Vec::new(),
@@ -99,6 +118,9 @@ pub fn plan(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
     let mut drives: Vec<(String, String)> = Vec::new();
     if !cdroms {
         doc.remove("cdrom");
+    }
+    if elsewhere {
+        doc.remove("share");
     }
     for kind in ["disk", "cdrom"] {
         if !doc.contains_key(kind) {
@@ -133,10 +155,18 @@ pub fn plan(bundle: &Path, cdroms: bool, agreed: Agreed) -> Result<Plan> {
 }
 
 /// The definition for a VM limina has just made, which gave it its identity. `ssh_port` is its own,
-/// 0 for any that is free.
-fn with_identity(mut doc: DocumentMut, made: &DocumentMut, ssh_port: u16) -> Result<String> {
+/// 0 for any that is free. One that was `moved` is the only one of its kind, and keeps its MACs: an
+/// address may be reserved for them.
+pub fn with_identity(
+    mut doc: DocumentMut,
+    made: &DocumentMut,
+    ssh_port: u16,
+    moved: bool,
+) -> Result<String> {
     let of = |key: &str| made.get("identity").and_then(|i| i.get(key)?.as_str());
     let id = of("uuid").context("limina gave it no id")?;
+    let was = doc.get("identity").and_then(|i| i.get("uuid")?.as_str());
+    let was = was.unwrap_or_default().to_string();
     let identity = settings::section(&mut doc, "identity")?;
     settings::put(identity, "uuid", value(id));
     if let Some(created) = of("created") {
@@ -146,14 +176,22 @@ fn with_identity(mut doc: DocumentMut, made: &DocumentMut, ssh_port: u16) -> Res
     identity.remove("name");
     identity.remove("colour");
 
+    let of = if moved { was.as_str() } else { id };
     let mut macs = (0..).map(|n| match n {
-        0 => settings::mac_for(id),
-        n => settings::mac_for(&format!("{id}/{n}")),
+        0 => settings::mac_for(of),
+        n => settings::mac_for(&format!("{of}/{n}")),
     });
     let mut ports = std::iter::once(ssh_port).chain(std::iter::repeat(0));
     let mut anew = |network: &mut dyn TableLike| {
-        settings::put(network, "mac", value(macs.next().expect("no end to them")));
+        let mac = macs.next().expect("no end to them");
+        if !moved || !network.contains_key("mac") {
+            settings::put(network, "mac", value(mac));
+        }
         let port = ports.next().expect("no end to them");
+        // Two VMs cannot have one port, and nobody would know which others the clone had.
+        if !moved {
+            network.remove("forward");
+        }
         if network.contains_key("ssh_port") {
             settings::put(network, "ssh_port", value(i64::from(port)));
         }
@@ -173,9 +211,10 @@ fn with_identity(mut doc: DocumentMut, made: &DocumentMut, ssh_port: u16) -> Res
 
 impl Plan {
     /// Have the clone use the file the definition names `path`, and answer what its own calls it.
-    /// One in the bundle is copied to the same place. One outside is too if `copy` says so, and is
-    /// otherwise used where it is.
-    fn bring(&mut self, path: &Path, copy: bool) -> Result<String> {
+    /// One in the bundle is copied to the same place. One outside is too if the VM is to `write` to
+    /// it or goes to another Mac, and is otherwise used where it is.
+    fn bring(&mut self, path: &Path, write: bool) -> Result<String> {
+        let copy = write || self.elsewhere;
         let at = self.bundle.join(path);
         let Ok(at) = at.canonicalize() else {
             ensure!(
@@ -190,7 +229,7 @@ impl Plan {
             return text_of(if path.is_absolute() { path } else { &at });
         }
         ensure!(
-            inside.is_some() || self.agreed.to_write(&at),
+            inside.is_some() || self.agreed.to_write(&at) || !write && self.agreed.to_read(&at),
             "Nobody agreed yet that the VM may use {}. Start it once first.",
             at.display()
         );
@@ -255,7 +294,7 @@ impl Plan {
         }
         let at = bundle.join("vm.toml");
         let made: DocumentMut = std::fs::read_to_string(&at)?.parse()?;
-        std::fs::write(&at, with_identity(self.definition, &made, ssh_port)?)?;
+        std::fs::write(&at, with_identity(self.definition, &made, ssh_port, false)?)?;
         // Known before the clone has started. The rest of the file is the other VM's own.
         if let Some(system) = self.system {
             let mut state = DocumentMut::new();

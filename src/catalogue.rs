@@ -14,7 +14,7 @@ use std::io::Write;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -23,7 +23,21 @@ use serde_json::json;
 use sha_crypt::{PasswordHasher, ShaCrypt};
 use sha2::{Digest, Sha256, Sha512};
 
+use crate::space::{self, Amount};
+
 const GIB: u64 = 1 << 30;
+
+/// limina's agent, and what installs it: from the disc, as limina has the one that suits it.
+const AGENT: [&str; 3] = ["limina-agent", "limina-agent.service", "install.sh"];
+/// The disc is read-only, so they are copied; not to /run, where nothing may be run.
+const INSTALL_AGENT: &str = r#"set -e
+disc=$(mktemp -d); to=$(mktemp -d -p /var/tmp)
+mount -o ro "$(blkid -L cidata || blkid -L CIDATA)" "$disc"
+cp "$disc"/limina-agent "$disc"/limina-agent.service "$disc"/install.sh "$to"
+umount "$disc"
+chmod +x "$to/limina-agent"
+sh "$to/install.sh"
+rm -r "$to" "$disc""#;
 
 #[derive(Debug, Serialize)]
 pub struct Image {
@@ -123,7 +137,7 @@ impl Setup {
     }
 
     /// What cloud-init is told. JSON is YAML too, and needs no care with what is in the strings.
-    fn user_data(&self) -> Result<String> {
+    fn user_data(&self, agent: bool) -> Result<String> {
         let mut user = json!({
             "name": self.user,
             "shell": "/bin/bash",
@@ -143,19 +157,24 @@ impl Setup {
             user["ssh_authorized_keys"] = json!([self.ssh_key.trim()]);
         }
         let packages: Vec<&str> = self.packages.split_whitespace().collect();
+        // Their kernels are not told of the serial line, so nothing offers a login on it.
+        let getty = "serial-getty@ttyAMA0.service";
+        let mut run = vec![json!(["systemctl", "enable", "--now", getty])];
+        if agent {
+            run.push(json!(["sh", "-c", INSTALL_AGENT]));
+        }
         let all = json!({
             "users": [user],
             "ssh_pwauth": false,
             "package_update": !packages.is_empty(),
             "packages": packages,
-            // Their kernels are not told of the serial line, so nothing offers a login on it.
-            "runcmd": [["systemctl", "enable", "--now", "serial-getty@ttyAMA0.service"]],
+            "runcmd": run,
         });
         Ok(format!("#cloud-config\n{all}\n"))
     }
 
-    /// Make the disc for a VM of that name.
-    pub fn write_disc(&self, vm: &str, to: &Path) -> Result<()> {
+    /// Make the disc for a VM of that name, with the agent if its files are in `tools`.
+    pub fn write_disc(&self, vm: &str, tools: Option<&Path>, to: &Path) -> Result<()> {
         let dir = tempfile::tempdir()?;
         let files = dir.path().join("files");
         std::fs::create_dir(&files)?;
@@ -166,7 +185,13 @@ impl Setup {
             "local-hostname": host_name(vm),
         });
         std::fs::write(files.join("meta-data"), format!("{meta}\n"))?;
-        std::fs::write(files.join("user-data"), self.user_data()?)?;
+        let tools = tools.filter(|dir| AGENT.iter().all(|file| dir.join(file).is_file()));
+        if let Some(dir) = tools {
+            for file in AGENT {
+                std::fs::copy(dir.join(file), files.join(file))?;
+            }
+        }
+        std::fs::write(files.join("user-data"), self.user_data(tools.is_some())?)?;
         let disc = dir.path().join("setup.iso");
         let made = Command::new("/usr/bin/hdiutil")
             .args(["makehybrid", "-quiet", "-iso", "-joliet"])
@@ -207,10 +232,44 @@ fn cache() -> Result<PathBuf> {
     Ok(Path::new(&home).join("Library/Caches/Limina Atrium"))
 }
 
+/// One at a time: the second of two that want the same image finds it there.
+static ALONE: Mutex<()> = Mutex::new(());
+
+/// Atrium's own in the cache: an image, or what is left of one that was being made.
+fn is_ours(name: &str) -> bool {
+    let end = |rest: &str| rest.ends_with(".raw") || [".download", ".part"].contains(&rest);
+    let mut ids = IMAGES
+        .iter()
+        .filter_map(|image| name.strip_prefix(image.id));
+    ids.any(end)
+}
+
+/// What the downloaded images take.
+pub fn downloaded() -> Result<Amount> {
+    Ok(space::files(&cache()?, is_ours))
+}
+
+/// Delete them. `false` if one is being downloaded.
+pub fn forget() -> Result<bool> {
+    let _alone = match ALONE.try_lock() {
+        Ok(alone) => alone,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(false),
+    };
+    let Ok(entries) = std::fs::read_dir(cache()?) else {
+        return Ok(true);
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(is_ours) {
+            std::fs::remove_file(entry.path())
+                .with_context(|| format!("deleting {}", entry.path().display()))?;
+        }
+    }
+    Ok(true)
+}
+
 /// An image as a raw disk, downloaded if the one there is not today's. `say` is told how it goes.
 pub fn fetch(image: &Image, say: &dyn Fn(String)) -> Result<PathBuf> {
-    // One at a time: the second of two that want the same one finds it there.
-    static ALONE: Mutex<()> = Mutex::new(());
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = cache()?;
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
@@ -463,7 +522,7 @@ mod tests {
     #[test]
     fn cloud_init_is_told_what_was_asked_and_no_password() {
         let text = setup(json!({"password": "s3cret: '\"", "packages": "git curl"}))
-            .user_data()
+            .user_data(false)
             .unwrap();
         let (head, told) = text.split_once('\n').unwrap();
         let told: serde_json::Value = serde_json::from_str(told).unwrap();
@@ -480,9 +539,23 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let disc = dir.path().join("setup.iso");
-        setup(json!({})).write_disc("x", &disc).unwrap();
-        let bytes = std::fs::read(&disc).unwrap();
-        assert!(bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"cidata")));
+        setup(json!({})).write_disc("x", None, &disc).unwrap();
+        let has = |disc: &Path, what: &[u8]| {
+            let bytes = std::fs::read(disc).unwrap();
+            bytes
+                .windows(what.len())
+                .any(|w| w.eq_ignore_ascii_case(what))
+        };
+        assert!(has(&disc, b"cidata") && !has(&disc, b"install.sh"));
+        // With the agent only if all of it is there.
+        for (i, file) in AGENT.iter().enumerate() {
+            std::fs::write(dir.path().join(file), "the agent's").unwrap();
+            let disc = dir.path().join(format!("{i}.iso"));
+            let setup = setup(json!({}));
+            setup.write_disc("x", Some(dir.path()), &disc).unwrap();
+            assert_eq!(has(&disc, b"the agent's"), i == 2);
+            assert_eq!(has(&disc, b"/install.sh"), i == 2);
+        }
     }
 
     #[test]

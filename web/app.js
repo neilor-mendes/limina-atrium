@@ -12,6 +12,8 @@ let sites = [];
 // The name and role of the key signed in with.
 let me = { name: "", role: "viewer" };
 const picked = new Set();
+// The tags a list of VMs is narrowed to.
+const only = new Set();
 const shut = new Set();
 let find = "";
 
@@ -145,7 +147,7 @@ function routeOf(hash) {
       return "";
     }
   });
-  if (kind === "keys") return { kind, tab: "" };
+  if (kind === "keys" || kind === "log") return { kind, tab: "" };
   if (kind === "server") return { kind, site: rest[0], tab: rest[1] || "summary" };
   if (kind === "vm") return { kind, site: rest[0], vm: rest[1], tab: rest[2] === "settings" ? "hardware" : rest[2] || "summary", section: rest[3] };
   return { kind: "all", tab: rest[0] === "vms" ? "vms" : "overview" };
@@ -362,13 +364,46 @@ async function lookTasks() {
   tasks = { revision: answer.revision, list: answer.tasks };
   drawTasks();
 }
-function drawTasks() {
-  patch($("tasks"), h("div", null, tasksPanel(tasks.list, tasksOpen, (task) => {
-    const site = task.server ? siteOf(task.server) : sites[0];
-    const name = task.name || site?.vms.find((vm) => vm.id === task.vm)?.name || (task.vm ? "" : task.server_name);
-    return [name || "—", task.server_name || site?.name || "—"];
-  })));
+// What a task was done to, and on which server.
+function nameOfTask(task) {
+  const site = task.server ? siteOf(task.server) : sites[0];
+  const name = task.name || site?.vms.find((vm) => vm.id === task.vm)?.name || (task.vm ? "" : task.server_name);
+  return [name || "—", task.server_name || site?.name || "—"];
 }
+
+function drawTasks() {
+  patch($("tasks"), h("div", null, tasksPanel(tasks.list, tasksOpen, nameOfTask, may(me.role, "administrator"))));
+}
+
+// The log, as far back as was asked for.
+let log = { entries: null, more: false, error: "", find: "", at: -Infinity };
+async function lookLog(older = false) {
+  if (!older && performance.now() - log.at < 10000) return;
+  const mine = log;
+  mine.at = performance.now();
+  const last = older && mine.entries.at(-1).id;
+  try {
+    const { entries, more } = await call("GET", `/api/log?find=${encodeURIComponent(mine.find)}${older ? `&before=${last}` : ""}`);
+    if (older) Object.assign(mine, { entries: [...mine.entries, ...entries], more });
+    // The newest are looked for again; those shown before them stay.
+    else {
+      const from = entries.at(-1)?.id ?? 0;
+      const before = (mine.entries || []).filter((one) => one.id < from);
+      Object.assign(mine, { entries: [...entries, ...before], more: before.length ? mine.more : more });
+    }
+    mine.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    mine.error = why(e);
+  }
+  if (log === mine) draw();
+}
+$("main").addEventListener("input", (event) => {
+  if (event.target.dataset.find !== "log") return;
+  const find = event.target.value.trim();
+  clearTimeout(log.wait);
+  log = { ...log, find, at: performance.now(), wait: setTimeout(() => ((log.entries = null), (log.at = -Infinity), lookLog()), 250) };
+});
 
 // The keys there are, looked at again now and then: a terminal can change them too.
 let keys = { list: null, error: "", at: -Infinity };
@@ -385,11 +420,79 @@ async function lookKeys(now = false) {
   draw();
 }
 
+// What takes a server's disk space.
+let room = { key: "", space: null, error: "", at: -Infinity };
+async function lookRoom(site, now = false) {
+  if (room.key !== site.id) room = { key: site.id, space: null, error: "", at: -Infinity };
+  if (site.offline || (!now && performance.now() - room.at < 15000)) return;
+  const asked = room;
+  room.at = performance.now();
+  try {
+    asked.space = await call("GET", `${site.base}/storage`);
+    asked.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    asked.error = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old to say what takes space. Update it there.` : why(e);
+  }
+  draw();
+}
+async function forgetImages(at) {
+  const site = siteOf(at.dataset.site);
+  const text = `This frees ${gb(room.space.images.bytes)}. The VMs there are stay as they are. The next new VM with a system on it takes longer, as its image is downloaded again.`;
+  if (!(await ask("Delete the downloaded images?", text, "Delete", { danger: true }))) return;
+  try {
+    await call("POST", `${site.base}/storage/forget-images`);
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    room.error = why(e);
+    draw();
+    return lookTasks();
+  }
+  lookRoom(site, true);
+  lookTasks();
+}
+
+// What a server's Mac notifies of.
+let alerts = { key: "", choice: null, error: "", said: "", at: -Infinity };
+async function aboutAlerts(site, does) {
+  const asked = alerts;
+  asked.at = performance.now();
+  try {
+    await does(asked);
+    asked.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    asked.error = e.message.endsWith(" 404.") || e.message.endsWith(" 405.") ? `The Atrium of ${site.name} is too old to notify. Update it there.` : why(e);
+  }
+  draw();
+}
+function lookAlerts(site) {
+  if (alerts.key !== site.id) alerts = { key: site.id, choice: null, error: "", said: "", at: -Infinity };
+  if (site.offline || performance.now() - alerts.at < 15000) return;
+  aboutAlerts(site, async (now) => (now.choice = await call("GET", `${site.base}/alerts`)));
+}
+async function testAlert(at) {
+  const site = siteOf(at.dataset.site);
+  alerts.said = "";
+  await aboutAlerts(site, async (now) => {
+    await call("POST", `${site.base}/alerts/test`);
+    now.said = `Sent to ${site.name}.`;
+  });
+  lookTasks();
+}
+$("main").addEventListener("change", async (event) => {
+  const kind = event.target.dataset.alert;
+  if (!kind) return;
+  const site = siteOf(route.site);
+  await aboutAlerts(site, async (now) => (now.choice = await call("POST", `${site.base}/alerts`, { ...now.choice, [kind]: event.target.checked })));
+  lookTasks();
+});
+
 function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots });
+const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -397,15 +500,22 @@ function lookUsageOf(site) {
 }
 
 function page() {
-  if (route.kind === "all") return ["Atrium", allPage(sites, route, picked)];
+  if (route.kind === "all") return ["Atrium", allPage(sites, route, picked, only)];
   if (route.kind === "keys") {
     if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "Keys are managed with an administrator's.")];
     lookKeys();
     return ["Keys – Atrium", keysPage(keys.list, keys.error)];
   }
+  if (route.kind === "log") {
+    if (!may(me.role, "administrator")) return ["Atrium", gone("Not for this key", "The log is read with an administrator's.")];
+    lookLog();
+    return ["Log – Atrium", logPage(log, nameOfTask)];
+  }
   const site = siteOf(route.site);
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
   lookUsageOf(site);
+  if (route.kind === "server" && route.tab === "storage" && site.ready) lookRoom(site);
+  if (route.kind === "server" && route.tab === "alerts" && site.ready && may(site.role, "administrator")) lookAlerts(site);
   if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked, over())];
   const vm = vmOf(site, route.vm);
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
@@ -530,7 +640,7 @@ function showMenu(site, vm, place) {
   const first = [idle && canStart(vm) && item(vm.state === "suspended" ? "Resume" : "Start", () => start(site, vm)), idle && canStop(vm) && item("Stop", () => stop(site, vm)), idle && canSuspend(vm) && item("Suspend", () => suspend(site, vm))].filter(Boolean);
   const line = () => h("div", { class: "mx-3 my-1 border-t border-line" });
   const menu = $("menu");
-  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots")), item("Backups", go("backups"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item("Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
+  menu.replaceChildren(h("p", { class: "max-w-64 truncate px-3 py-1 text-help text-muted" }, vm.name), ...first, ...(first.length && !vm.problem ? [line()] : []), ...(vm.problem ? [] : [item("Console", go("console")), item("Screen", go("screen")), item("Hardware", go("hardware")), item("Options", go("options")), item("Snapshots", go("snapshots")), item("Backups", go("backups"))]), ...(vm.problem ? [] : !canMake(vm) ? [] : [line(), item(vm.template ? "New VM from This…" : "Clone…", () => openCloning(site, vm), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first"), vm.template ? item("Make a VM Again", () => setTemplate(site, vm, false), "", idle ? "" : "Not now") : item("Make a Template…", () => setTemplate(site, vm, true), "", !idle ? "Not now" : isUp(vm) ? "Stop it first" : canClone(vm) ? "" : "Resume and stop it first"), item("Folder and Tags…", () => openSorting(site, vm), "", site.offline ? "Not now" : "")]), ...(idle && canForce(vm) ? [line(), item("Force Stop…", () => force(site, vm), "menu-danger")] : []));
   menu.showPopover();
   const [left, top] = place(menu);
   menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - menu.offsetWidth))}px`;
@@ -559,11 +669,18 @@ const DO = {
   menu: openMenu,
   start: (at) => start(...namedBy(at)),
   stop: (at) => stop(...namedBy(at)),
+  "update-agent": (at) => {
+    const [site, vm] = namedBy(at);
+    site.act(vm.id, "agent", "Updating the agent");
+  },
+  "install-agent": (at) => installAgent(...namedBy(at)),
   pick: (at) => (at.checked ? picked.add(at.dataset.vm) : picked.delete(at.dataset.vm), draw()),
   "pick-all": (at) => {
     for (const one of $("main").querySelectorAll('[data-do="pick"]:not(:disabled)')) at.checked ? picked.add(one.dataset.vm) : picked.delete(one.dataset.vm);
     draw();
   },
+  only: (at) => (only.delete(at.dataset.tag) || only.add(at.dataset.tag), draw()),
+  "make-from": (at) => openCloning(...namedBy(at)),
   "start-picked": () => forPicked(start),
   "stop-picked": () => forPicked(stop),
   "suspend-picked": () => forPicked(suspend),
@@ -572,6 +689,10 @@ const DO = {
   take: openTaking,
   "go-back": goBack,
   "drop-shot": dropShot,
+  "forget-images": forgetImages,
+  "test-alert": testAlert,
+  "stop-copying": (at) => call("POST", `/api/transfers/${at.dataset.task}/cancel`).catch(() => {}).then(lookTasks),
+  older: () => lookLog(true),
   plan: openPlanning,
   "back-up": backUpNow,
   "end-backups": endBackups,
@@ -725,6 +846,44 @@ $("making-form").onsubmit = async (event) => {
   }
 };
 
+async function setTemplate(site, vm, on) {
+  const text = "It is not started any more, so that it stays as it is, and VMs are made from it. Before, take out of it what each should have of its own, as SSH host keys and passwords. It can be made a VM again.";
+  if (on && !(await ask(`Make ${vm.name} a template?`, text, "Make Template"))) return;
+  site.act(vm.id, "template", on ? "Making a template" : "Making a VM", { on });
+}
+
+// The Folder and Tags dialog: the site and the VM it is about.
+let sorted = null;
+function openSorting(site, vm) {
+  sorted = [site, vm];
+  $("sorting-title").textContent = `Folder and tags of ${vm.name}`;
+  $("sorting-error").textContent = "";
+  $("sorting-folder").value = vm.folder || "";
+  $("sorting-tags").value = (vm.tags || []).join(", ");
+  $("sorting-folders").replaceChildren(...foldersOf(site.vms).map((folder) => new Option(folder)));
+  const tags = tagsOf(sites.flatMap((s) => s.vms));
+  $("sorting-hint").textContent = `Separated by commas.${tags.length ? ` There are: ${tags.join(", ")}.` : ""}`;
+  $("sorting").showModal();
+}
+$("sorting-cancel").onclick = () => $("sorting").close();
+$("sorting-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const [site, vm] = sorted;
+  $("sorting-error").textContent = "";
+  $("sorting-go").disabled = true;
+  try {
+    await call("POST", site.path(vm.id, "labels"), { folder: $("sorting-folder").value, tags: $("sorting-tags").value.split(",") });
+    await site.refresh();
+    $("sorting").close();
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("sorting-error").textContent = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for folders and tags. Update it there.` : why(e);
+  } finally {
+    $("sorting-go").disabled = false;
+    lookTasks();
+  }
+};
+
 // The Clone dialog: the site and the VM it is about.
 let cloned = null;
 
@@ -733,23 +892,41 @@ async function openCloning(site, vm) {
   $("cloning-form").reset();
   $("cloning-error").textContent = "";
   $("cloning-go").disabled = false;
-  $("cloning-title").textContent = `Clone ${vm.name}`;
+  $("cloning-title").textContent = vm.template ? `New VM from ${vm.name}` : `Clone ${vm.name}`;
+  $("cloning-go").textContent = vm.template ? "Make VM" : "Clone";
   const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
-  let name = `${vm.name}-clone`;
-  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${vm.name}-clone-${n}`;
+  const begun = vm.template ? `${vm.name}-vm` : `${vm.name}-clone`;
+  let name = begun;
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
   $("clone-name").value = name;
-  // The others are where it is to go once Atrium can send a VM there.
   $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {
-    const one = new Option(s === site ? s.name : `${s.name} (not possible yet)`, s.id);
-    one.disabled = s !== site;
+    const not = s === site ? "" : !s.ready || s.offline ? "offline" : may(s.role, "administrator") ? "" : "not an administrator there";
+    const one = new Option(not ? `${s.name} (${not})` : s.name, s.id);
+    one.disabled = Boolean(not);
     return one;
   }));
   $("clone-with-cdroms").hidden = true;
+  drawCloning();
   $("cloning").showModal();
   $("clone-name").select();
   const settings = await call("GET", site.path(vm.id, "settings")).catch(() => null);
   if (cloned === mine) $("clone-with-cdroms").hidden = !settings?.cdroms.length;
 }
+// What is said of a clone depends on where it goes, and whether the VM stays.
+function drawCloning() {
+  const [site, vm] = cloned;
+  const away = $("clone-server").value !== site.id;
+  const moving = away && !vm.template && $("clone-move").checked;
+  $("clone-to-move").hidden = !away || Boolean(vm.template);
+  $("clone-note").textContent = moving ? "All its disks are copied there, and then the VM here goes to the Trash, with its snapshots. It keeps its network address. Its backups stay where they are."
+    : away ? "All its disks are copied there, and it gets a network address of its own. Snapshots and passkeys stay with the original."
+      : "The clone has a copy of every disk the VM writes to, and a network address of its own. Passkeys stay with the original.";
+  $("clone-away").hidden = !away;
+  $("clone-same").hidden = moving;
+  $("clone-hint-cdroms").textContent = away ? "Their files are copied too." : "You are asked to agree to them when the clone first starts.";
+  $("cloning-go").textContent = moving ? "Move" : vm.template ? "Make VM" : away ? "Copy" : "Clone";
+}
+$("clone-server").onchange = $("clone-move").onchange = drawCloning;
 $("cloning-cancel").onclick = () => $("cloning").close();
 $("cloning").addEventListener("close", () => (cloned = null));
 
@@ -760,8 +937,18 @@ $("cloning-form").onsubmit = async (event) => {
   $("cloning-error").textContent = "";
   $("cloning-go").disabled = true;
   setTimeout(lookTasks, 150);
+  const [name, cdroms, to] = [$("clone-name").value, $("clone-cdroms").checked, $("clone-server").value];
   try {
-    const made = await call("POST", site.path(vm.id, "clone"), { name: $("clone-name").value, cdroms: $("clone-cdroms").checked });
+    if (to !== site.id) {
+      const known = (id) => siteOf(id).server?.id ?? null;
+      await call("POST", "/api/transfers", { from: known(site.id), vm: vm.id, to: known(to), name, cdroms, move: !vm.template && $("clone-move").checked });
+      // How it goes is said there, for as long as it takes.
+      tasksOpen = true;
+      lookTasks();
+      if (cloned === mine) $("cloning").close();
+      return;
+    }
+    const made = await call("POST", site.path(vm.id, "clone"), { name, cdroms });
     lookTasks();
     await site.refresh();
     if (cloned !== mine) return;
@@ -914,6 +1101,23 @@ async function copy(from, said) {
     $(said).textContent = "The browser did not allow copying: select the text instead.";
   }
 }
+// An agent gets into a guest over SSH, whose passwords are for a terminal to ask for.
+async function installAgent(site, vm) {
+  $("agent-title").textContent = `Install the agent in ${vm.name}`;
+  $("agent-where").textContent = `Run this in Terminal on ${site.name}, with the name of a user of the guest who may use sudo in place of USER:`;
+  $("agent-copied").textContent = "";
+  $("agent-command").textContent = "…";
+  $("agent").showModal();
+  try {
+    $("agent-command").textContent = (await call("GET", site.path(vm.id, "agent"))).command;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    $("agent-command").textContent = why(e);
+  }
+}
+$("agent-copy").onclick = () => copy("agent-command", "agent-copied");
+$("agent-done").onclick = () => $("agent").close();
+
 $("copy-command").onclick = () => copy("key-command", "copied");
 $("keying-copy").onclick = () => copy("keying-secret", "keying-copied");
 

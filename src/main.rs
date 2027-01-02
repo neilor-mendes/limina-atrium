@@ -3,13 +3,16 @@
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
 mod access;
+mod alerts;
 mod backups;
 mod catalogue;
 mod clone;
 mod console;
 mod control;
+mod hours;
 mod identity;
 mod keys;
+mod labels;
 mod limina;
 mod login;
 mod mac;
@@ -18,7 +21,9 @@ mod server;
 mod servers;
 mod settings;
 mod snapshots;
+mod space;
 mod tasks;
+mod transfer;
 mod tries;
 mod usage;
 
@@ -318,19 +323,11 @@ async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How)
         Secrets::Keychain,
     );
     let tasks = Tasks::open(&keys.path().with_file_name("atrium.db"))?;
-    let chosen = login::Chosen::at(keys.path().with_file_name("login.toml"));
-    let schedules = backups::Backups::at(keys.path().with_file_name("backups.toml"));
-    let shared = server::Shared::new(
-        control,
-        keys,
-        servers,
-        tasks,
-        chosen,
-        schedules,
-        name.clone(),
-    );
+    let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
     shared.at_login.store(login::is_on(port), Ordering::Relaxed);
     backups::keep_making(shared.clone());
+    alerts::keep_watching(shared.clone());
+    transfer::clear_left(shared.clone());
     if at_login {
         tokio::spawn(tasks::start_chosen(shared.clone()));
     }

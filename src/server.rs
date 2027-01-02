@@ -21,22 +21,27 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, Sta
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::access::{self, ROLE, Role, Who};
+use crate::alerts::{self, Alerts};
 use crate::backups::{self, Backups};
 use crate::console::{self, Levers};
 use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
+use crate::hours::{self, AllHours};
 use crate::keys::{self, Key, Keys};
+use crate::labels::{self, Labelled, Labels};
 use crate::limina::Vm;
 use crate::login::Chosen;
 use crate::screen;
 use crate::servers::{self, Servers};
-use crate::settings::{Change, Settings};
+use crate::settings::{self, Change, Settings};
 use crate::snapshots::Snapshot;
+use crate::space;
 use crate::tasks::{self, Tasks};
+use crate::transfer::{self, Transfers};
 use crate::tries::Tries;
 use crate::usage::{Series, Span};
 
@@ -102,7 +107,11 @@ pub struct Shared {
     pub tasks: Tasks,
     /// The VMs to start at login.
     pub chosen: Chosen,
+    pub labels: Labels,
     pub backups: Backups,
+    pub hours: AllHours,
+    pub alerts: Alerts,
+    pub transfers: Transfers,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
@@ -113,24 +122,21 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(
-        control: Control,
-        keys: Keys,
-        servers: Servers,
-        tasks: Tasks,
-        chosen: Chosen,
-        backups: Backups,
-        name: String,
-    ) -> App {
+    pub fn new(control: Control, keys: Keys, servers: Servers, tasks: Tasks, name: String) -> App {
+        let beside = |name: &str| keys.path().with_file_name(name);
         Arc::new(Self {
+            chosen: Chosen::at(beside("login.toml")),
+            labels: Labels::at(beside("labels.toml")),
+            backups: Backups::at(beside("backups.toml")),
+            hours: AllHours::at(beside("hours.toml")),
+            alerts: Alerts::at(beside("alerts.toml")),
+            transfers: Transfers::default(),
             control,
             keys,
             servers,
             name,
             levers: Levers::default(),
             tasks,
-            chosen,
-            backups,
             at_login: AtomicBool::new(false),
             sessions: Mutex::default(),
             tries: Tries::default(),
@@ -189,7 +195,7 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// Who sent a request. Only a test sends one from nowhere.
-fn sender(request: &axum::http::Extensions) -> IpAddr {
+pub fn sender(request: &axum::http::Extensions) -> IpAddr {
     let from = request.get::<ConnectInfo<SocketAddr>>();
     from.map_or(Ipv4Addr::LOCALHOST.into(), |c| c.0.ip())
 }
@@ -241,6 +247,8 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/stop", post(stop))
         .route("/api/vms/{id}/suspend", post(suspend))
         .route("/api/vms/{id}/login", get(login).post(set_login))
+        .route("/api/vms/{id}/labels", post(labels::set))
+        .route("/api/vms/{id}/template", post(labels::set_template))
         .route("/api/vms/{id}/backups", get(backups::show))
         .route("/api/vms/{id}/backups/schedule", post(backups::set))
         .route("/api/vms/{id}/backups/end", post(backups::end))
@@ -262,12 +270,21 @@ pub fn router(app: App, door: Door) -> Router {
             "/api/vms/{id}/snapshots/{snapshot}/delete",
             post(drop_snapshot),
         )
+        .route("/api/vms/{id}/hours", get(hours::show).post(hours::set))
+        .route("/api/vms/alerts", get(alerts::show).post(alerts::set))
+        .route("/api/vms/alerts/test", post(alerts::test))
+        .route("/api/vms/storage", get(space::show))
+        .route("/api/vms/storage/forget-images", post(space::forget_images))
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
+        .route("/api/log", get(tasks::log))
+        .route("/api/log.csv", get(tasks::log_file))
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
+        .route("/api/vms/{id}/forwards", post(set_forwards))
+        .route("/api/vms/{id}/agent", get(agent_command).post(update_agent))
         .route("/api/me", get(access::me))
         .route("/api/keys", get(access::list).post(access::create))
         .route("/api/keys/role", post(access::change))
@@ -282,6 +299,27 @@ pub fn router(app: App, door: Door) -> Router {
         )
         .route_layer(middleware::from_fn_with_state(app.clone(), tasks::record))
         // The last is the first a request meets.
+        .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
+    // These log what they do themselves, and take the pieces of disks.
+    let transfers = Router::new()
+        .route("/api/transfers", post(transfer::begin))
+        .route("/api/transfers/{task}/cancel", post(transfer::cancel))
+        .route("/api/vms/transfer/send", post(transfer::send))
+        .route(
+            "/api/vms/transfer/send/{token}/{file}/{piece}",
+            get(transfer::give),
+        )
+        .route("/api/vms/transfer/send/{token}/end", post(transfer::sent))
+        .route("/api/vms/transfer/receive", post(transfer::receive))
+        .route(
+            "/api/vms/transfer/receive/{token}/{file}/{piece}",
+            put(transfer::put),
+        )
+        .route(
+            "/api/vms/transfer/receive/{token}/end",
+            post(transfer::received),
+        )
+        .layer(DefaultBodyLimit::max(transfer::LARGEST))
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
         .route(
@@ -362,6 +400,7 @@ pub fn router(app: App, door: Door) -> Router {
         )
         .route("/api/session", post(sign_in).delete(sign_out))
         .merge(guarded)
+        .merge(transfers)
         .layer(DefaultBodyLimit::max(4 << 10))
         .layer(middleware::from_fn_with_state(door.clone(), addressed_here))
         .layer(Extension(door))
@@ -474,6 +513,8 @@ async fn need_key(
                 needed.name(),
                 role.name()
             );
+            let (method, path) = (request.method(), request.uri().path());
+            app.tasks.refused(&who.name, from, method, path, &why);
             return Err(Failure(StatusCode::FORBIDDEN, why));
         }
         request.extensions_mut().insert(who);
@@ -483,6 +524,7 @@ async fn need_key(
     }
     if with_key {
         app.tries.wrong(from, Instant::now());
+        app.tasks.signed("", from, "Sign in", Some(NO_KEY));
     }
     Err(Failure(StatusCode::UNAUTHORIZED, "a key is needed".into()))
 }
@@ -491,6 +533,8 @@ async fn need_key(
 struct SignIn {
     key: String,
 }
+
+const NO_KEY: &str = "That is not a key of this server.";
 
 async fn sign_in(
     State(app): State<App>,
@@ -504,12 +548,11 @@ async fn sign_in(
     }
     let Some(key) = app.keys.find(body.key.trim())? else {
         app.tries.wrong(from, Instant::now());
-        return Err(Failure(
-            StatusCode::UNAUTHORIZED,
-            "That is not a key of this server.".into(),
-        ));
+        app.tasks.signed("", from, "Sign in", Some(NO_KEY));
+        return Err(Failure(StatusCode::UNAUTHORIZED, NO_KEY.into()));
     };
     app.tries.right(from);
+    app.tasks.signed(&key.name, from, "Sign in", None);
     let token = keys::random_token()?;
     let now = Instant::now();
     let mut sessions = app.sessions();
@@ -523,8 +566,12 @@ async fn sign_in(
 async fn sign_out(
     State(app): State<App>,
     Extension(door): Extension<Arc<Door>>,
+    from: axum::http::Extensions,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    if let Ok(Some(who)) = app.who(&headers) {
+        app.tasks.signed(&who.name, sender(&from), "Sign out", None);
+    }
     if let Some(token) = cookie(&headers) {
         app.sessions().remove(&keys::hash(token));
     }
@@ -537,7 +584,7 @@ struct Listing {
     server: String,
     /// What who asks may do here. Another server is asked with a key of its own.
     role: Role,
-    vms: Vec<Vm>,
+    vms: Vec<Labelled>,
 }
 
 /// Run `f`, which waits on files, sockets and commands, off the threads that serve requests.
@@ -556,7 +603,8 @@ async fn vms(
     Extension(Who { role, .. }): Extension<Who>,
 ) -> Result<Json<Listing>, Failure> {
     let server = app.name.clone();
-    let vms = blocking(app, Control::list).await?;
+    let there = app.clone();
+    let vms = blocking(app, move |c| there.labels.of_all(c.list()?)).await?;
     Ok(Json(Listing { server, role, vms }))
 }
 
@@ -606,7 +654,12 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> Result<Status
 }
 
 async fn start(State(app): State<App>, Path(id): Path<String>) -> Result<Response, Failure> {
-    started(blocking(app, move |c| Ok::<_, Failure>(c.start(&id))).await?)
+    let there = app.clone();
+    let start = move |c: &Control| {
+        there.labels.ensure_no_template(&id)?;
+        Ok::<_, Refusal>(c.start(&id))
+    };
+    started(blocking(app, start).await?)
 }
 
 #[derive(Deserialize)]
@@ -620,7 +673,12 @@ async fn agree(
     Path(id): Path<String>,
     Json(to): Json<Agree>,
 ) -> Result<Response, Failure> {
-    started(blocking(app, move |c| Ok::<_, Failure>(c.agree(&id, &to.agree))).await?)
+    let there = app.clone();
+    let start = move |c: &Control| {
+        there.labels.ensure_no_template(&id)?;
+        Ok::<_, Refusal>(c.agree(&id, &to.agree))
+    };
+    started(blocking(app, start).await?)
 }
 
 /// A VM that needs agreement is refused with what it asks, and with what says that it was shown.
@@ -652,6 +710,18 @@ async fn stop(
     blocking(app, move |c| c.stop(&id, body.force))
         .await
         .map(Json)
+}
+
+async fn update_agent(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.update_agent(&id)).await.map(Json)
+}
+
+async fn agent_command(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let command = blocking(app, move |c| c.agent_command(&id)).await?;
+    Ok(Json(serde_json::json!({ "command": command })))
 }
 
 async fn suspend(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vm>, Failure> {
@@ -687,6 +757,9 @@ async fn set_login(
 ) -> Result<Json<AtLogin>, Failure> {
     let (at, known) = (app.clone(), id.clone());
     blocking(at, move |c| c.find(&known)).await?;
+    if on {
+        app.labels.ensure_no_template(&id)?;
+    }
     app.chosen.set(&id, on)?;
     login(State(app), Path(id)).await
 }
@@ -789,6 +862,21 @@ async fn change(
         .map(Json)
 }
 
+#[derive(Deserialize)]
+struct Forwards {
+    forwards: Vec<settings::Forward>,
+}
+
+async fn set_forwards(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<Forwards>,
+) -> Result<Json<Settings>, Failure> {
+    blocking(app, move |c| c.set_forwards(&id, &body.forwards))
+        .await
+        .map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,16 +899,7 @@ mod tests {
         let key = keys.create("test", Role::Administrator).unwrap();
         let servers = Servers::at(dir.path().join("servers.toml"), servers::Secrets::Memory);
         let tasks = Tasks::open(&dir.path().join("atrium.db")).unwrap();
-        let chosen = Chosen::at(dir.path().join("login.toml"));
-        let app = Shared::new(
-            fake(dir.path()),
-            keys,
-            servers,
-            tasks,
-            chosen,
-            Backups::at(dir.path().join("backups.toml")),
-            "mac".into(),
-        );
+        let app = Shared::new(fake(dir.path()), keys, servers, tasks, "mac".into());
         Site { dir, app, key }
     }
 
@@ -865,6 +944,12 @@ mod tests {
             ("GET", "/api/vms/new", Role::Viewer),
             ("GET", "/api/vms/new/x", Role::Viewer),
             ("GET", "/api/vms/usage/hour", Role::Viewer),
+            ("GET", "/api/vms/storage", Role::Viewer),
+            (
+                "POST",
+                "/api/vms/storage/forget-images",
+                Role::Administrator,
+            ),
             ("GET", "/api/vms/u/usage/hour", Role::Viewer),
             ("GET", "/api/vms/u/clone", Role::Viewer),
             ("GET", "/api/vms/u/settings", Role::Viewer),
@@ -882,14 +967,39 @@ mod tests {
             ("POST", "/api/servers/x/vms/new", Role::Administrator),
             ("POST", "/api/servers/x/vms/u/%73tart", Role::Administrator),
             ("POST", "/api/vms/new", Role::Administrator),
+            ("POST", "/api/transfers", Role::Administrator),
+            ("POST", "/api/vms/no/forwards", Role::Administrator),
+            ("GET", "/api/vms/no/agent", Role::Administrator),
+            ("POST", "/api/vms/no/agent", Role::Administrator),
+            ("POST", "/api/transfers/1/cancel", Role::Administrator),
+            ("POST", "/api/vms/transfer/send", Role::Administrator),
+            ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),
+            ("POST", "/api/vms/transfer/send/x/end", Role::Administrator),
+            ("POST", "/api/vms/transfer/receive", Role::Administrator),
+            (
+                "PUT",
+                "/api/vms/transfer/receive/x/0/0",
+                Role::Administrator,
+            ),
+            (
+                "POST",
+                "/api/vms/transfer/receive/x/end",
+                Role::Administrator,
+            ),
             ("POST", "/api/vms/no/agree", Role::Administrator),
             ("GET", "/api/vms/u/snapshots", Role::Viewer),
             ("GET", "/api/vms/u/login", Role::Viewer),
+            ("GET", "/api/vms/u/hours", Role::Viewer),
+            ("POST", "/api/vms/no/hours", Role::Administrator),
+            ("GET", "/api/vms/alerts", Role::Administrator),
+            ("POST", "/api/vms/alerts", Role::Administrator),
             ("GET", "/api/vms/u/backups", Role::Viewer),
             ("GET", "/api/vms/no/backups/now", Role::Viewer),
             ("POST", "/api/vms/no/backups/now", Role::Operator),
             ("POST", "/api/vms/no/backups/schedule", Role::Administrator),
             ("POST", "/api/vms/no/backups/end", Role::Administrator),
+            ("POST", "/api/vms/no/labels", Role::Administrator),
+            ("POST", "/api/vms/no/template", Role::Administrator),
             ("POST", "/api/vms/no/backups/b/restore", Role::Administrator),
             ("POST", "/api/vms/no/backups/b/delete", Role::Administrator),
             ("POST", "/api/vms/no/login", Role::Administrator),
@@ -908,6 +1018,8 @@ mod tests {
             ("POST", "/api/vms/no/delete", Role::Administrator),
             ("POST", "/api/vms/no/settings", Role::Administrator),
             ("GET", "/api/keys", Role::Administrator),
+            ("GET", "/api/log", Role::Administrator),
+            ("GET", "/api/log.csv", Role::Administrator),
             ("POST", "/api/keys", Role::Administrator),
             ("POST", "/api/keys/role", Role::Administrator),
             ("POST", "/api/keys/revoke", Role::Administrator),
@@ -970,6 +1082,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_template_is_not_started_and_labels_are_listed() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let ask = async |verb: &str, body: &str| {
+            send(&site, "POST", &format!("/api/vms/u/{verb}"), &auth, body).await
+        };
+        let sorted = r#"{"folder":" Work ","tags":["web","Web","",  "db"]}"#;
+        assert_eq!(ask("labels", sorted).await.0, 204);
+        for wrong in [
+            r#"{"folder":"","tags":["a,b"]}"#,
+            r#"{"folder":"","tags":["1","2","3","4","5","6","7","8","9","10","11"]}"#,
+        ] {
+            assert!(ask("labels", wrong).await.0.is_client_error());
+        }
+        ask("login", r#"{"on":true}"#).await;
+        assert_eq!(ask("template", r#"{"on":true}"#).await.0, 204);
+        let (_, _, body) = send(&site, "GET", "/api/vms", &auth, "").await;
+        let all: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let vm = &all["vms"][0];
+        assert_eq!(vm["folder"], "Work");
+        assert_eq!(vm["tags"], json!(["web", "db"]));
+        assert!(vm["template"] == true && vm["state"] == "stopped");
+
+        // Neither by hand, nor by agreeing to something, nor at login.
+        for (verb, body) in [("start", ""), ("agree", r#"{"agree":"x"}"#)] {
+            let (status, _, why) = ask(verb, body).await;
+            assert!(status == 409 && why.contains("template"), "{why}");
+        }
+        assert_eq!(ask("login", r#"{"on":true}"#).await.0, 409);
+        assert!(!site.app.chosen.has("u").unwrap());
+
+        ask("template", r#"{"on":false}"#).await;
+        assert_eq!(ask("start", "").await.0, 200);
+        let (status, _, why) = ask("template", r#"{"on":true}"#).await;
+        assert!(status == 409 && why.contains("Shut vm down"), "{why}");
+        ask("stop", r#"{"force":true}"#).await;
+    }
+
+    #[tokio::test]
     async fn the_vms_chosen_are_started_once_and_it_is_told() {
         let site = site();
         bundle(site.dir.path(), "other", "v");
@@ -1000,6 +1152,71 @@ mod tests {
         tasks::start_chosen(site.app.clone()).await;
         let (_, _, body) = send(&site, "GET", "/api/vms", &auth, "").await;
         assert!(!body.contains("running"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_log_has_who_came_in_and_what_was_refused() {
+        let site = site();
+        let bearer = format!("Bearer {}", site.key);
+        let auth = [("authorization", bearer.as_str())];
+        let key = format!(r#"{{"key":"{}"}}"#, site.key);
+        send(&site, "POST", "/api/session", &[], &key).await;
+        send(&site, "POST", "/api/session", &[], r#"{"key":"atrium_no"}"#).await;
+        let made = r#"{"name":"=tv","role":"viewer"}"#;
+        let (_, _, made) = send(&site, "POST", "/api/keys", &auth, made).await;
+        let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+        let tv = format!("Bearer {}", made["key"].as_str().unwrap());
+        let tv = [("authorization", tv.as_str())];
+        assert_eq!(
+            send(&site, "POST", "/api/vms/u/start", &tv, "").await.0,
+            403
+        );
+        let secret = r#"{"name":"x","installer":{"cloud":{"password":"hunter2"}}}"#;
+        send(&site, "POST", "/api/vms/new", &auth, secret).await;
+
+        let (_, _, log) = send(&site, "GET", "/api/log", &auth, "").await;
+        let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+        let said: Vec<String> = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let failed = if t["error"].is_null() { "" } else { " failed" };
+                format!(
+                    "{} {}{failed}",
+                    t["who"].as_str().unwrap(),
+                    t["what"].as_str().unwrap()
+                )
+            })
+            .collect();
+        let first = &said[said.len() - 4..];
+        assert!(
+            first[3].ends_with("Sign in") && first[2] == " Sign in failed",
+            "{said:?}"
+        );
+        assert!(
+            first[1].ends_with("Create key") && first[0] == "=tv Start failed",
+            "{said:?}"
+        );
+        assert!(log["more"] == false && !log.to_string().contains("hunter2"));
+        // What is no task is not among the recent ones.
+        let recent = tasks(&site).await;
+        assert!(
+            recent
+                .iter()
+                .all(|t| t["what"] != "Sign in" && t["who"] != "=tv")
+        );
+
+        let (_, _, found) = send(&site, "GET", "/api/log?find=VIEWER", &auth, "").await;
+        assert!(
+            found.contains("Create key") && !found.contains("Create VM"),
+            "{found}"
+        );
+        let (_, _, csv) = send(&site, "GET", "/api/log.csv", &auth, "").await;
+        assert!(
+            csv.lines().count() == said.len() + 1 && csv.contains(r#""'=tv""#),
+            "{csv}"
+        );
     }
 
     #[tokio::test]

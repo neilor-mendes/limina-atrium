@@ -38,6 +38,40 @@
     <div class="dialog-actions mt-6"><button type="button" id="device-cancel" class="btn">Cancel</button><button value="yes" class="btn btn-primary">OK</button></div>
   </form>
 </dialog>
+<dialog id="forwards" class="dialog max-w-md" aria-labelledby="forwards-title">
+  <h2 id="forwards-title" class="text-heading">Port forwarding</h2>
+  <form id="forwards-form" class="form mt-2 grid gap-3">
+    <p class="text-muted">A port on the Mac that leads to one in the guest, such as 8080 to its web server on 80. Programs on that Mac reach it at localhost, and other machines do not. TCP only.</p>
+    <div id="forwards-heads" class="grid grid-cols-[1fr_1rem_1fr_2rem] gap-2" aria-hidden="true"><span class="label">On the Mac</span><span></span><span class="label">In the guest</span></div>
+    <ul id="forwards-list" class="grid gap-2"></ul>
+    <p id="forwards-none" class="hint">No ports are forwarded.</p>
+    <div><button type="button" id="forwards-add" class="btn">Add Port</button></div>
+    <p class="hint">Save applies this at once, also to a running VM.</p>
+    <p id="forwards-error" class="problem" role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="forwards-cancel" class="btn">Cancel</button><button id="forwards-save" class="btn btn-primary">Save</button></div>
+  </form>
+</dialog>
+<dialog id="hours" class="dialog max-w-lg" aria-labelledby="hours-title">
+  <h2 id="hours-title" class="text-heading">Running hours</h2>
+  <form id="hours-form" class="form mt-4 grid gap-4">
+    <fieldset class="grid gap-2"><legend class="label mb-2">Days</legend><div id="hours-days" class="grid grid-cols-2 gap-2 sm:grid-cols-4"></div></fieldset>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div class="grid content-start gap-1">
+        <label class="label flex items-center gap-2"><input type="checkbox" class="check" id="hours-does-start">Start at</label>
+        <input class="field" id="hours-start" type="time" required aria-label="Start at">
+      </div>
+      <div class="grid content-start gap-1">
+        <label class="label flex items-center gap-2"><input type="checkbox" class="check" id="hours-does-stop">Shut down at</label>
+        <input class="field" id="hours-stop" type="time" required aria-label="Shut down at">
+        <p id="hours-night" class="hint" role="status"></p>
+      </div>
+    </div>
+    <div id="hours-warning" class="banner"><p class="font-semibold">It is shut down without asking</p><p>Whoever uses it then loses what they have not saved. The guest is asked to shut down, and is never forced to. If the Mac was asleep for more than half an hour past the time, the VM is left running.</p></div>
+    <p class="hint">The times are that Mac's. Save applies this at once.</p>
+    <p id="hours-error" class="problem" role="alert"></p>
+    <div class="dialog-actions"><button type="button" id="hours-none" class="btn btn-danger mr-auto">Turn Off</button><button type="button" id="hours-cancel" class="btn">Cancel</button><button id="hours-save" class="btn btn-primary">Save</button></div>
+  </form>
+</dialog>
 <dialog id="enter" class="dialog max-w-md" aria-labelledby="enter-title">
   <h2 id="enter-title" class="text-heading wrap-anywhere"></h2>
   <form id="enter-form" method="dialog" class="form mt-4 grid gap-1">

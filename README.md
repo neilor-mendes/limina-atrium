@@ -123,25 +123,40 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/new/{making}` | how that is going: `doing`, and then the VM's `id` or the `error` |
 | `POST /api/vms/{id}/clone` | body `{"name": "two", "cdroms": false}` makes another like it; answers once it is made, with its `id`, or after 5 s without one |
 | `GET /api/vms/{id}/clone` | how its last clone is going: made once there is an `id`, failed if there is an `error` |
+| `POST /api/transfers` | body `{"from": null, "vm": "…", "to": "…", "name": "two", "cdroms": false, "move": false}` copies or moves a VM from one server to another, each by its id here or `null` for this one; answers 202 and the `task` |
+| `POST /api/transfers/{task}/cancel` | give that up |
+| `/api/vms/transfer/…` | what one Atrium asks of another to do that: see `src/transfer.rs` |
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
+| `POST /api/vms/{id}/agent` | have limina put its own agent in the place of the running guest's |
+| `GET /api/vms/{id}/agent` | the command that installs it over SSH, for a guest without one |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
+| `GET`, `POST /api/vms/{id}/hours` | body `{"hours": {"days": [1, 2], "start": "08:00", "stop": "18:00"}}` starts it and shuts it down then; 0 is Sunday, `start` or `stop` can be left out, and `null` for `hours` ends it |
+| `GET`, `POST /api/vms/alerts` | what the Mac notifies of: `{"backups": true, "runs": true, "space": true}` |
+| `POST /api/vms/alerts/test` | show a notification there now |
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
+| `POST /api/vms/{id}/labels` | body `{"folder": "Work", "tags": ["web"]}`; an empty folder is none |
+| `POST /api/vms/{id}/template` | body `{"on": true}` makes it a template, which is not started |
 | `GET /api/vms/{id}/backups` | its schedule, its backups, newest first, and what one being made is at |
 | `POST /api/vms/{id}/backups/schedule` | body `{"weekday": 6, "hour": 2, "minute": 0, "keep": 7, "folder": "/Volumes/Backup", "shut_down": true}`; 0 is Sunday, and without `weekday` it is every day |
 | `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
 | `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
 | `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
+| `GET /api/vms/storage` | the disk's size and room, and what each VM, its snapshots, its backups and the downloaded images take, in bytes |
+| `POST /api/vms/storage/forget-images` | delete the downloaded images |
 | `GET /api/vms/usage/{hour or day}` | the same of all the VMs together |
-| `GET /api/tasks/{revision}` | what was asked, newest first; `null` if nothing changed since that revision |
+| `GET /api/tasks/{revision}` | the last 200 things asked, newest first; `null` if nothing changed since that revision |
+| `GET /api/log?find=…&before=…` | the log, newest first, 100 at a time: those older than the id `before` |
+| `GET /api/log.csv?find=…` | all of it as a file |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
+| `POST /api/vms/{id}/forwards` | body `{"forwards": [{"host": 8080, "guest": 80}]}` has these ports of the Mac lead to the guest's, and no others; also of a running VM |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
 | `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
 | `GET /api/me` | the name and role of the key this is asked with |
@@ -199,6 +214,9 @@ password is for the Console, and SSH takes only the key. The VM keeps what it wa
 the password, on a small disc in its folder, `setup.iso`, which can be detached in Hardware after the
 first start.
 
+Such a VM has limina's agent from its first start, which tells its disks and addresses and lets
+Atrium shut it down in order. It is on that disc too, if the limina here comes with one.
+
 An image is downloaded over HTTPS when it is first asked for, checked against the checksum the
 distribution has beside it, and kept in `~/Library/Caches/Limina Atrium` (or `$ATRIUM_CACHE`), one of
 each, for the next VM. These take 1 to 3 GB each and can be deleted at any time. Recent tasks shows
@@ -218,15 +236,58 @@ atrium serve --images ~/ISOs
 The ISOs in it are offered by name, and limina does not ask about a VM made with one: whoever holds
 a key may use everything in that folder, so keep only installers there.
 
+A running VM's Summary has what limina's agent in it says: how full the guest's disks are, its
+addresses and its kernel. **Update Agent** is there when limina has another build of the agent than
+the guest: the guest tries the new one out before it takes the old one's place. For a guest without
+an agent, or with one from before it could be updated, **Install Agent…** shows a command to run in
+Terminal on that Mac. It takes a limina with `limina agent`.
+
 **Clone…**, in Actions or with the right button on a VM, makes another VM like a stopped one. It has
 a copy of every disk the VM writes to, those outside its folder too; on the library's own volume
 that is instant and takes no room until either VM writes. Its id and MAC address are made anew, a VM
-with a pinned SSH port gives its clone the next free one, and passkeys are not copied. Its TPM is,
+with a pinned SSH port gives its clone the next free one, and passkeys and forwarded ports are not
+copied. Its TPM is,
 since an encrypted guest may not start without it: reset it in Hardware if it need not be. limina
 lets a clone start as it does any VM made on the Mac, so one nobody has agreed to start there is not
 cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
-read-only disks, it uses where it is, and limina asks on the Mac before its first start with that. A
-clone on another server is not possible yet; the `to` of the request is for it.
+read-only disks, it uses where it is, and limina asks on the Mac before its first start with that.
+
+With another **Server** chosen there, the VM is copied to that Mac, or moved: then the original goes
+to the Trash once the other is in the library there. The key of this Atrium for that server has to be
+an administrator's. All its files are copied, also those it only reads, as nothing of the one Mac is
+on the other; so each file outside its folder has to have been agreed to. Shared folders are left
+out, and snapshots and backups stay. A moved VM keeps its MAC address, and limina gives it a new id.
+It has to be stopped. Where the library is on APFS, a VM that is copied can start again as soon as
+the copying has begun.
+
+The Atrium whose page is used carries the VM from the one server to the other, and has to run until
+that is over. It sends 2 MiB at a time, over the same pinned TLS connection as everything else, and
+leaves holes out. When a connection breaks it goes on from there, for up to 10 minutes. After that,
+or with **Cancel** in Recent tasks, what was copied is deleted and the original stays as it is.
+
+## Folders, tags and templates
+
+**Folder and Tags…**, in a VM's menu, sorts it: the side panel shows its folder, the search there finds
+folders and tags as well as names, and a list of VMs can be narrowed to those with a tag. No file is
+moved, and limina knows nothing of it.
+
+**Make a Template…** is for a VM that others are to be made from. Atrium does not start it, by hand or
+at login, so that it stays as it is, and **New VM from This…** clones it. What is in a template is in
+every VM made from it: take out of it first what each should have of its own, as SSH host keys and
+`/etc/machine-id`. Limina's own app still starts one, as it does not know that it is a template.
+
+Both are in `labels.toml`, beside the keys.
+
+## Log
+
+**Full Log**, at **Recent tasks**, has the last 20,000 things asked through this Atrium: when, with
+which key and from which address, what, to which VM, and what came of it. It also has who signed in and
+out, wrong keys, what a key's role did not allow, and what Atrium did by itself, as backups. Only an
+administrator reads it, and **Export CSV** saves what the search finds.
+
+Of a change of settings it has which ones, and never to what. It does not have what was typed in a
+console or done in Limina's own app. It is in `atrium.db`, beside the keys, which an older Atrium does
+not open any more once this one has.
 
 ## Snapshots
 
@@ -261,6 +322,39 @@ back to one or deletes one; an operator can make one with **Back Up Now**.
 Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM back whose folder is
 gone, copy `files` to limina's library as `<name>.liminavm`. Schedules are in `backups.toml`, beside
 the keys.
+
+## Running hours
+
+**Running hours**, in a VM's **Options**, has Atrium start it, shut it down, or both, on some days of
+the week, in the Mac's time. A time to shut down that is earlier than the one to start is on the next
+day. Only an administrator sets them.
+
+- The guest is asked to shut down, and is not forced to. Nobody is asked first.
+- A VM started or stopped by hand in between stays so until the next of its times.
+- If the Mac was asleep or Atrium not running at the time, a start is made up for while the hours
+  last, and a shutdown only within half an hour: later the VM is left to whoever uses it.
+- A backup being made at the time is waited for.
+
+They are in `hours.toml`, beside the keys.
+
+## Alerts
+
+Atrium notifies on the Mac it runs on when a scheduled backup fails or is left out, when a VM stops by
+itself or is not started or shut down at its time, when less than 10 GB is free for VMs, and when a
+disk in a guest is 90% full, which is known from limina's agent. Of a disk it does so once, until
+there is room again. Each is in **Recent tasks** and the log too. **Alerts**, on a server's page,
+turns each kind off and sends a test.
+
+macOS shows them as Script Editor's, as Atrium is not an app. If none arrives, allow them in **System
+Settings ▸ Notifications ▸ Script Editor**.
+
+## Disk space
+
+**Storage**, on a server's page, says what each VM, its snapshots and its backups take, and how full
+the disk is. On APFS a snapshot shares with the VM's disk what has not changed since, so of snapshots
+and backups it says what is theirs alone, which deleting them gives back. What two snapshots share and
+the disk no longer has is in neither's, so deleting both can give back more. An administrator can also
+delete the images downloaded for new VMs there. Disks outside a VM's folder are not counted.
 
 ## Deleting VMs
 
@@ -302,7 +396,10 @@ included, and what was changed in one tab is saved with the other's.
   The first has the SSH port, and turning it off turns off the others. It takes a limina that gives
   a VM several; an older one uses the first and says so. limina asks on the Mac before a VM joins a
   network it was not on before.
-- A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
+- **Port forwarding** has ports of the Mac lead to the guest's, over TCP and with a NAT network. They
+  are open to the programs of that Mac only, at `localhost`. Its dialog saves them by itself, and a
+  running VM has them at once. It takes a limina with `limina forward`.
+- Otherwise a VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.
 - Detaching leaves the image where it is. The first disk stays attached.
@@ -374,6 +471,9 @@ not reach the guest.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
+- `src/labels.rs`: folders, tags and templates.
+- `src/transfer.rs`: copies or moves a VM from one Mac to another.
+- `src/space.rs`: what takes the disk space.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.

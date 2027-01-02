@@ -15,6 +15,8 @@ let shown = null;
 let role = "viewer";
 // Whether it starts at login: { on, atrium }, or null on a server that does not know.
 let login = null;
+// When it is started and shut down by itself: { hours, next_start, next_stop }, or null likewise.
+let hours = null;
 let base = {};
 // What the form holds, by setting.
 let form = {};
@@ -387,10 +389,64 @@ function rowsOf(which) {
     const starts = drives.length > 1 && d === first && !say.note;
     return { ...say, id: idOf(d), name: nameOf(d), parts: [...say.parts, starts && "starts first"].filter(Boolean), acts: say.acts.map((act) => ({ ...act, locked: shown.open !== "all" })) };
   });
-  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...cards.map(describeCard));
+  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...forwardsRow(), ...cards.map(describeCard));
   out.splice(2, 0, ...listed);
   return out;
 }
+
+// The ports forwarded to the guest. They are saved by their own dialog, as a running VM takes them
+// too. A server that does not know them says nothing of them.
+function forwardsRow() {
+  if (!shown.forwards) return [];
+  const nat = shown.network.mode === "nat";
+  const parts = shown.forwards.map((f) => `${f.host} → ${f.guest}`);
+  return [{ id: "forwards", icon: "right", name: "Port forwarding", parts: [nat ? parts.join(", ") || "None" : "Needs a NAT network"], note: "", acts: [{ title: "Edit…", does: editForwards, locked: !nat || !may(role, "administrator") }] }];
+}
+
+function forwardRow(f = { host: "", guest: "" }) {
+  const port = (value, label, min) => h("input", { class: "field", type: "number", min, max: 65535, required: true, value: String(value), "aria-label": label });
+  const at = h("li", { class: "grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2" }, port(f.host, "Port on the Mac", 1024), icon("right", "text-muted"), port(f.guest, "Port in the guest", 1), h("button", { type: "button", class: "btn btn-plain btn-icon", "aria-label": "Remove this port" }, icon("close")));
+  at.querySelector("button").onclick = () => (at.remove(), drawForwards());
+  return at;
+}
+function drawForwards() {
+  const none = !$("forwards-list").children.length;
+  $("forwards-heads").hidden = none;
+  $("forwards-none").hidden = !none;
+}
+function editForwards() {
+  $("forwards-list").replaceChildren(...shown.forwards.map(forwardRow));
+  $("forwards-error").textContent = "";
+  $("forwards-save").disabled = false;
+  drawForwards();
+  $("forwards").showModal();
+  return new Promise((done) => $("forwards").addEventListener("close", done, { once: true }));
+}
+$("forwards-add").onclick = () => {
+  $("forwards-list").append(forwardRow());
+  drawForwards();
+  $("forwards-list").lastChild.querySelector("input").focus();
+};
+$("forwards-cancel").onclick = () => $("forwards").close();
+$("forwards-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const forwards = [...$("forwards-list").children].map((at) => {
+    const [host, guest] = [...at.querySelectorAll("input")].map((one) => Number(one.value));
+    return { host, guest };
+  });
+  $("forwards-error").textContent = "";
+  $("forwards-save").disabled = true;
+  try {
+    const now = await call("POST", vm.path("forwards"), { forwards });
+    // What else was changed on the page is still to be saved.
+    Object.assign(shown, { forwards: now.forwards, revision: now.revision });
+    $("forwards").close();
+  } catch (e) {
+    $("forwards-error").textContent = e instanceof SignedOut ? "You are signed out. Sign in again in another tab." : why(e);
+  } finally {
+    $("forwards-save").disabled = false;
+  }
+};
 
 function describeCard(card) {
   const device = cardDevice(card);
@@ -419,8 +475,9 @@ function draw() {
   ], { "data-row": r.id, "aria-selected": String(r.id === chosen) }));
   const starts = tab === "options" && login && h("section", { class: "panel grid grid-cols-[auto_1fr] items-center gap-x-2 p-4", "data-key": "login" }, h("input", { id: "at-login", type: "checkbox", class: "check", checked: login.on, disabled: !may(role, "administrator"), "aria-describedby": "login-hint" }), h("label", { class: "label", for: "at-login" }, "Start at login"),
     h("p", { id: "login-hint", class: "hint col-start-2" }, login.atrium ? "It starts when someone logs in on its Mac, and Atrium with them. This applies at once, without Save." : ["Atrium itself does not start at login on that Mac yet, so this has no effect. Turn that on there with ", h("code", null, "atrium login on"), "."]));
+  const daily = tab === "options" && hours && hoursPanel();
   const trash = tab === "options" && h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "delete" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Delete this VM"), h("p", { class: "hint" }, "It goes to the Trash on the Mac with the disks in its folder, and can be put back from there.")), h("button", { type: "button", id: "delete", class: "btn btn-danger", disabled: saving || open !== "all" }, "Move to Trash…"));
-  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), starts, trash));
+  patch($("devices"), h("div", null, h("section", { class: "panel", "data-key": tab }, h("div", { class: "flex flex-wrap gap-2 border-b border-line p-2" }, tools), table(tab === "hardware" ? ["Device", "Setting"] : ["Option", "Value"], body)), tab === "hardware" && h("p", { class: "hint", "data-key": "about" }, "Save makes, grows, attaches and detaches drives. If an image is outside the VM's own folder, or a network is newly bridged, you are asked to agree to it when the VM next starts."), starts, daily, trash));
 
   const dirty = isDirty();
   const count = [...rowsOf("hardware"), ...rowsOf("options")].filter((r) => r.pending ?? r.note).length || 1;
@@ -428,7 +485,7 @@ function draw() {
   const reader = !may(role, "administrator");
   $("note").textContent = reader ? "Your key lets you see these settings. An administrator's can change them." : open === "outside"
     ? "This VM is suspended, and goes on with what it was saved with. Resume it and shut it down to change the settings that are locked."
-    : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings."}`;
+    : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings. Port forwarding can change while it runs."}`;
   $("status").textContent = reader ? "" : dirty ? "They apply the next time the VM starts." : "Changes apply the next time the VM starts.";
   $("unsaved").textContent = dirty ? `${many(count, "change")} not saved.` : "";
   $("save").disabled = !dirty || saving || open === "nothing";
@@ -440,6 +497,7 @@ $("devices").addEventListener("click", async (event) => {
   const at = event.target.closest("button, tr[data-row]");
   if (!at) return;
   if (at.id === "delete") return deleteVm();
+  if (at.id === "set-hours") return editHours();
   if (at.dataset.act !== undefined) {
     await rowsOf(tab).find((r) => r.id === chosen)?.acts[at.dataset.act].does();
     return draw();
@@ -460,6 +518,63 @@ $("devices").addEventListener("change", async (event) => {
   draw();
 });
 $("devices").addEventListener("dblclick", (event) => event.target.closest("tr[data-row]") && $("devices").querySelector("[data-act]:not(:disabled)")?.click());
+
+// ---- Running hours. They are not the VM's own settings but Atrium's, and apply at once.
+
+// From Monday, as most weeks here begin; 0 is Sunday.
+const DAYS = [[1, "Monday"], [2, "Tuesday"], [3, "Wednesday"], [4, "Thursday"], [5, "Friday"], [6, "Saturday"], [0, "Sunday"]];
+function daysOf(days) {
+  const has = DAYS.filter(([day]) => days.includes(day)).map(([, name]) => name);
+  if (has.length === 7) return "Every day";
+  return has.join() === "Monday,Tuesday,Wednesday,Thursday,Friday" ? "Monday to Friday" : has.join(", ");
+}
+function hoursPanel() {
+  const { hours: set, next_start, next_stop } = hours;
+  const at = (secs) => new Date(secs * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const does = set && [set.start && `starts at ${set.start}`, set.stop && `shuts down at ${set.stop}${set.start && set.stop < set.start ? " the next day" : ""}`].filter(Boolean).join(", ");
+  const next = set && [next_start && `starts ${at(next_start)}`, next_stop && `shuts down ${at(next_stop)}`].filter(Boolean).join(", ");
+  return h("section", { class: "panel flex flex-wrap items-center justify-between gap-4 p-4", "data-key": "hours" }, h("div", { class: "min-w-0 flex-1" }, h("h2", { class: "text-section" }, "Running hours"), set ? [h("p", null, `${daysOf(set.days)}: ${does}.`), h("p", { class: "hint" }, `Next: ${next}. Atrium has to be running then, and the Mac awake.`)] : h("p", { class: "hint" }, "Have Atrium start this VM, shut it down, or both, at set times.")), h("button", { type: "button", id: "set-hours", class: "btn", disabled: !may(role, "administrator") }, set ? "Change…" : "Set Hours…"));
+}
+function editHours() {
+  const set = hours.hours;
+  const now = set || { days: [1, 2, 3, 4, 5], start: "08:00", stop: "18:00" };
+  $("hours-days").replaceChildren(...DAYS.map(([day, name]) => h("label", { class: "flex items-center gap-2" }, h("input", { type: "checkbox", class: "check", value: String(day), checked: now.days.includes(day) }), name)));
+  for (const what of ["start", "stop"]) {
+    $(`hours-${what}`).value = now[what] || "";
+    $(`hours-does-${what}`).checked = Boolean(now[what]);
+  }
+  $("hours-none").hidden = !set;
+  $("hours-error").textContent = "";
+  drawHours();
+  $("hours").showModal();
+}
+function drawHours() {
+  for (const what of ["start", "stop"]) $(`hours-${what}`).disabled = !$(`hours-does-${what}`).checked;
+  const [start, stop] = ["start", "stop"].map((what) => $(`hours-does-${what}`).checked && $(`hours-${what}`).value);
+  $("hours-warning").hidden = !stop;
+  $("hours-night").textContent = start && stop && stop < start ? "It shuts down on the day after each of these." : "";
+}
+async function setHours(to) {
+  $("hours-error").textContent = "";
+  $("hours-save").disabled = $("hours-none").disabled = true;
+  try {
+    hours = await call("POST", vm.path("hours"), { hours: to });
+    $("hours").close();
+    draw();
+  } catch (e) {
+    $("hours-error").textContent = why(e);
+  } finally {
+    $("hours-save").disabled = $("hours-none").disabled = false;
+  }
+}
+$("hours-form").oninput = drawHours;
+$("hours-cancel").onclick = () => $("hours").close();
+$("hours-none").onclick = () => setHours(null);
+$("hours-form").onsubmit = (event) => {
+  event.preventDefault();
+  const time = (what) => $(`hours-does-${what}`).checked && { [what]: $(`hours-${what}`).value };
+  setHours({ days: [...$("hours-days").querySelectorAll("input:checked")].map((one) => Number(one.value)), ...time("start"), ...time("stop") });
+};
 
 // ---- Disks
 
@@ -674,7 +789,7 @@ async function load() {
   try {
     const first = !shown;
     role = await roleIn(await call("GET", vm.list));
-    login = await call("GET", vm.path("login")).catch(() => null);
+    [login, hours] = await Promise.all(["login", "hours"].map((what) => call("GET", vm.path(what)).catch(() => null)));
     take(await read());
     $("error").textContent = "";
     if (first) visit();

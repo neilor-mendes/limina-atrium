@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
+use crate::alerts;
 use crate::catalogue::{self, Image, Setup};
 use crate::clone;
 use crate::limina::{self, State, Vm};
-use crate::mac::Mac;
-use crate::settings::{self, Change, Drive, SerialConsole, Settings};
+use crate::mac::{self, Mac};
+use crate::settings::{self, Change, Drive, Forward, SerialConsole, Settings};
 use crate::snapshots::{self, Aside, Snapshot};
 use crate::usage::{self, Series, Span};
 
@@ -41,6 +42,8 @@ const SHUTDOWN_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1500 } els
 type Fetch = fn(&Image, &dyn Fn(String)) -> Result<PathBuf>;
 /// How long to wait for a stop to be under way. The guest then takes as long as it takes.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
+/// How long the guest may take to try a new agent, and that one to connect.
+const AGENT_WAIT: Duration = Duration::from_secs(60);
 /// How long a clone may take to be over before it is answered as under way.
 const CLONE_WAIT: Duration = Duration::from_secs(5);
 /// How much of what the command printed goes into an error.
@@ -112,9 +115,6 @@ pub struct Clone {
     /// Whether it has the same CD-ROMs.
     #[serde(default)]
     cdroms: bool,
-    /// The server it goes to, by its id here. `None` is the one the VM is on, and is all there is
-    /// yet.
-    to: Option<String>,
 }
 
 /// How a clone is going: under way, until it has an id or an error.
@@ -219,7 +219,7 @@ impl Control {
         self.asked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn library(&self) -> PathBuf {
+    pub fn library(&self) -> PathBuf {
         self.library.clone().unwrap_or_else(limina::library_dir)
     }
 
@@ -236,6 +236,11 @@ impl Control {
             systems: catalogue::IMAGES,
             mac: Mac::now(there.unwrap_or(&library)),
         })
+    }
+
+    /// How much room the disk the VMs are on has.
+    pub fn free_space(&self) -> Option<u64> {
+        alerts::free_at(&self.library())
     }
 
     /// The ISOs in the images folder itself. A link is not one: it may lead out of it.
@@ -382,7 +387,7 @@ impl Control {
             // On another volume than the image it is a full copy.
             run_until(command, output, COPY_WAIT, || false)?;
             let disc = path.join("setup.iso");
-            setup.write_disc(name, &disc)?;
+            setup.write_disc(name, self.guest_tools().as_deref(), &disc)?;
             let grown = Drive::Disk {
                 index: 0,
                 size: Some(new.disk.clone()),
@@ -431,46 +436,12 @@ impl Control {
     /// Make another VM like this one, with a copy of its disks. It answers once that is over, or is
     /// taking long and goes on by itself: see [`Control::cloning`].
     pub fn clone_vm(&self, id: &str, asked: Clone) -> Result<Cloning, Refusal> {
-        if asked.to.is_some() {
-            return Err(Refusal::Conflict(
-                "Cloning to another server is not possible yet.".into(),
-            ));
-        }
         let name = asked.name.trim().to_string();
-        ensure_name(&name)?;
         let alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
-        let vm = self.find(id)?;
-        self.ensure_not_cloned(&vm)?;
-        let to = self.library().join(format!("{name}.liminavm"));
-        if to.exists() {
-            return Err(Refusal::Conflict(format!(
-                "There is already a VM in a folder named {name}."
-            )));
-        }
+        let to = self.place_for_new(&name)?;
         // Held until the copy is made, so the disks do not change under it.
-        let Some(stopped) = settings::hold_stopped(&vm.path)? else {
-            return Err(Refusal::Conflict(format!(
-                "{} is running. Stop it before cloning it.",
-                vm.name
-            )));
-        };
-        if limina::has_session(&vm.path) {
-            return Err(Refusal::Conflict(format!(
-                "{} is suspended, and its disks are as its session left them. Resume it and shut \
-                 it down first.",
-                vm.name
-            )));
-        }
-        let approvals = match &self.library {
-            Some(library) => library.join(".approvals.toml"),
-            None => limina::approvals(),
-        };
-        let Some(agreed) = clone::Agreed::for_vm(&approvals, id)? else {
-            return Err(Refusal::Conflict(format!(
-                "Nobody agreed yet to what {} reaches on its Mac. Start it once first.",
-                vm.name
-            )));
-        };
+        let (vm, stopped) = self.hold_to_copy(id)?;
+        let agreed = self.agreed(&vm)?;
         let plan = clone::plan(&vm.path, asked.cdroms, agreed)?;
         // With any port it could be given the original's, which then does not start.
         let ssh_port = match settings::pinned_port(&vm.path) {
@@ -482,12 +453,7 @@ impl Control {
             .prefix(".clone-")
             .tempdir_in(self.library())
             .context("making the clone's folder")?;
-        let mut command = Command::new(&self.limina);
-        command.arg("create").arg("--dir").arg(making.path());
-        command.args(["--no-window", "--", &name]);
-        let output = tempfile::tempfile().context("a file for the command's output")?;
-        run_until(command, output, START_WAIT, || false)?;
-        let empty = making.path().join(format!("{name}.liminavm"));
+        let empty = self.make_empty(making.path(), &name)?;
         let cloning = Cloning {
             name,
             id: None,
@@ -518,6 +484,80 @@ impl Control {
             Some(why) => Err(Refusal::Failed(anyhow::Error::msg(why))),
             None => Ok(now),
         }
+    }
+
+    /// Where a new VM of that name goes.
+    pub fn place_for_new(&self, name: &str) -> Result<PathBuf, Refusal> {
+        ensure_name(name)?;
+        let to = self.library().join(format!("{name}.liminavm"));
+        match to.exists() {
+            false => Ok(to),
+            true => Err(Refusal::Conflict(format!(
+                "There is already a VM in a folder named {name}."
+            ))),
+        }
+    }
+
+    /// A VM whose disks can be copied, and what keeps it stopped.
+    pub fn hold_to_copy(&self, id: &str) -> Result<(Vm, File), Refusal> {
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let Some(stopped) = settings::hold_stopped(&vm.path)? else {
+            return Err(Refusal::Conflict(format!(
+                "{} is running. Stop it before cloning it.",
+                vm.name
+            )));
+        };
+        if limina::has_session(&vm.path) {
+            return Err(Refusal::Conflict(format!(
+                "{} is suspended, and its disks are as its session left them. Resume it and shut \
+                 it down first.",
+                vm.name
+            )));
+        }
+        Ok((vm, stopped))
+    }
+
+    /// What was agreed that a VM reaches on this Mac.
+    pub fn agreed(&self, vm: &Vm) -> Result<clone::Agreed, Refusal> {
+        let approvals = match &self.library {
+            Some(library) => library.join(".approvals.toml"),
+            None => limina::approvals(),
+        };
+        let id = vm.id.as_deref().unwrap_or_default();
+        clone::Agreed::for_vm(&approvals, id)?.ok_or_else(|| {
+            Refusal::Conflict(format!(
+                "Nobody agreed yet to what {} reaches on its Mac. Start it once first.",
+                vm.name
+            ))
+        })
+    }
+
+    /// Have limina make a VM with no disks in `dir`, and answer where.
+    pub fn make_empty(&self, dir: &Path, name: &str) -> Result<PathBuf> {
+        let mut command = Command::new(&self.limina);
+        command.arg("create").arg("--dir").arg(dir);
+        command.args(["--no-window", "--", name]);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, START_WAIT, || false)?;
+        Ok(dir.join(format!("{name}.liminavm")))
+    }
+
+    /// The SSH port a VM from another Mac is to have: the one it is pinned to there, or the next that
+    /// is free here.
+    pub fn port_like(&self, port: u16) -> Result<u16> {
+        Ok(match port {
+            0 => 0,
+            port => free_port(port - 1, &self.list()?),
+        })
+    }
+
+    /// Put a VM made elsewhere on this volume in the library, and answer its id.
+    pub fn adopt(&self, bundle: &Path, name: &str) -> Result<String, Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let to = self.place_for_new(name)?;
+        std::fs::rename(bundle, &to).context("putting it in the library")?;
+        Ok(limina::read(&to).id.unwrap_or_default())
     }
 
     /// How the last clone of a VM is going, or went.
@@ -685,7 +725,57 @@ impl Control {
         Ok(settings::read(&path)?)
     }
 
+    /// Have these ports of the Mac lead to the guest's, at once if the VM is running.
+    pub fn set_forwards(&self, id: &str, forwards: &[Forward]) -> Result<Settings, Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let mut asking = Command::new(&self.limina);
+        asking.args(["forward", "--help"]);
+        let knows = asking.output().context("asking limina what it can")?;
+        if !knows.status.success() {
+            return Err(Refusal::Conflict(
+                "The Limina on that Mac is too old to forward ports. Install a newer one there."
+                    .into(),
+            ));
+        }
+        settings::set_forwards(&vm.path, forwards, || {
+            let all: Vec<String> = forwards.iter().map(Forward::to_string).collect();
+            let all = match all.is_empty() {
+                true => "none".into(),
+                false => all.join(","),
+            };
+            let mut command = Command::new(&self.limina);
+            command.arg("forward").arg(&vm.path).arg("--set").arg(all);
+            let output = tempfile::tempfile().context("a file for the command's output")?;
+            run_until(command, output, START_WAIT, || false).map_err(|e| match format!("{e:#}") {
+                why if why.contains("unknown request") => Refusal::Conflict(format!(
+                    "{} was started by an older Limina. Shut it down to change its ports.",
+                    vm.name
+                )),
+                why => {
+                    let taken = |f: &&Forward| {
+                        why.contains(&format!("forwarding port {} ", f.host))
+                            && why.contains("in use")
+                    };
+                    Refusal::Conflict(match forwards.iter().find(taken) {
+                        Some(f) => format!("Another program on that Mac has port {}.", f.host),
+                        None => why,
+                    })
+                }
+            })
+        })?;
+        Ok(settings::read(&vm.path)?)
+    }
+
     /// The firmware limina gives a VM with a window: beside it in the app, or in its build folder.
+    /// The folder with the agent and what installs it in a guest. An older limina has none.
+    fn guest_tools(&self) -> Option<PathBuf> {
+        let limina = self.limina.canonicalize().ok()?;
+        let dir = limina.parent()?.join("../Resources/guest");
+        dir.is_dir().then_some(dir)
+    }
+
     fn firmware(&self) -> Option<PathBuf> {
         let limina = self.limina.canonicalize().ok()?;
         let dir = limina.parent()?;
@@ -782,6 +872,50 @@ impl Control {
         Ok(limina::read(&vm.path))
     }
 
+    /// Have limina put its own agent in the place of the guest's.
+    pub fn update_agent(&self, id: &str) -> Result<Vm, Refusal> {
+        let vm = self.find(id)?;
+        let agent = vm.guest.as_ref().and_then(|g| g.agent.as_ref());
+        let why = match agent.map(|a| a.standing.as_str()) {
+            Some("other") => None,
+            Some("current") => Some("'s agent is up to date already"),
+            Some("old") => Some("'s agent is too old to be updated from here: install a new one"),
+            Some(_) => Some("'s agent cannot be updated: the Limina on that Mac has none to give"),
+            None => Some(" has no agent that is connected"),
+        };
+        if let Some(why) = why {
+            return Err(Refusal::Conflict(format!("{}{why}.", vm.name)));
+        }
+        let mut command = Command::new(&self.limina);
+        command.arg("agent").arg(&vm.path).arg("--update");
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, AGENT_WAIT, || false)
+            .map_err(|e| Refusal::Conflict(format!("{e:#}").replace("update-agent: ", "")))?;
+        Ok(limina::read(&vm.path))
+    }
+
+    /// What installs the agent in a guest over SSH, to be run in a terminal on this Mac: ssh and
+    /// sudo may ask for passwords, which are not Atrium's to see.
+    pub fn agent_command(&self, id: &str) -> Result<String, Refusal> {
+        let vm = self.find(id)?;
+        let quoted = |path: &Path| {
+            let text = path.to_string_lossy();
+            let fine = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            match text.chars().all(fine) {
+                true => text.into_owned(),
+                false => format!("'{}'", text.replace('\'', r"'\''")),
+            }
+        };
+        let (limina, path) = (quoted(&self.limina), quoted(&vm.path));
+        Ok(format!("{limina} agent {path} --install USER"))
+    }
+
+    /// How much the volume the VMs are on holds, and how much of it is free.
+    pub fn room(&self) -> (Option<u64>, Option<u64>) {
+        let library = self.library();
+        (mac::volume_size(&library), mac::free_space(&library))
+    }
+
     /// What one VM used, or all of them together.
     pub fn usage(&self, id: Option<&str>, span: Span) -> Result<Series, Refusal> {
         let vms = match id {
@@ -845,8 +979,12 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn free_port(from: u16, vms: &[Vm]) -> u16 {
     let taken: Vec<u16> = vms
         .iter()
-        .flat_map(|vm| [vm.ssh_port, settings::pinned_port(&vm.path)])
-        .flatten()
+        .flat_map(|vm| {
+            let forwards = settings::definition(&vm.path).map(|(_, def)| def.forwards());
+            let forwards = forwards.unwrap_or_default().into_iter().map(|f| f.host);
+            let ssh = [vm.ssh_port, settings::pinned_port(&vm.path)];
+            ssh.into_iter().flatten().chain(forwards)
+        })
         .collect();
     (from..=u16::MAX)
         .skip(1)
@@ -999,6 +1137,8 @@ if ($verb eq 'create') {
     open(my $p, '>', "$vm/run/supervisor.pid"); print $p "$$\n"; close $p;
     $SIG{TERM} = -e "$vm/obliging" ? sub { exit 0 } : 'IGNORE';
     sleep 30;
+} elsif ($verb eq 'forward') {
+    if (-e "$vm/taken") { print STDERR "Error: forwarding port 8080 to 80: Address already in use\n"; exit 1; }
 } elsif ($verb eq 'suspend' && -e "$vm/restless") {
     print STDERR "Error: it was not suspended\n"; exit 1;
 } elsif ($verb eq 'suspend') {
@@ -1053,6 +1193,78 @@ if ($verb eq 'create') {
         control.go_back("u", &then.id).unwrap();
         control.remove_snapshot("u", &then.id).unwrap();
         assert_eq!(control.snapshots("u").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_command_for_an_agent_can_be_pasted() {
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "Ana's vm", "u");
+        let control = fake(lib.path());
+        let command = control.agent_command("u").unwrap();
+        assert!(
+            command.ends_with(r"/Ana'\''s vm.liminavm' --install USER"),
+            "{command}"
+        );
+        match control.update_agent("u") {
+            Err(Refusal::Conflict(why)) => assert!(why.contains("no agent"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_port_leads_to_the_guest_at_once_or_at_the_next_start() {
+        let lib = tempfile::tempdir().unwrap();
+        let vm = bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let list = |all: &[(u16, u16)]| -> Vec<Forward> {
+            let one = |&(host, guest)| Forward { host, guest };
+            all.iter().map(one).collect()
+        };
+        let set = |all: &[(u16, u16)]| control.set_forwards("u", &list(all));
+        let refused = |all: &[(u16, u16)], why: &str| match set(all) {
+            Err(Refusal::Conflict(e)) => assert!(e.contains(why), "{e}"),
+            other => panic!("{other:?}"),
+        };
+        refused(&[(8080, 80)], "NAT");
+        let toml = vm.join("vm.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let net = "[[network]] # mine\nmode = \"nat\"\nmac = \"m\"\nssh_port = 2222\n";
+        std::fs::write(&toml, format!("{text}{net}")).unwrap();
+        for (bad, why) in [
+            (&[(80, 80)][..], "from 1024"),
+            (&[(8080, 0)], "from 1024"),
+            (&[(2222, 22)], "SSH port"),
+            (&[(8080, 80), (8080, 81)], "twice"),
+        ] {
+            refused(bad, why);
+        }
+        let calls = || std::fs::read_to_string(lib.path().join("calls")).unwrap_or_default();
+        let now = set(&[(8080, 80), (5432, 5432)]).unwrap();
+        assert_eq!(now.forwards, list(&[(8080, 80), (5432, 5432)]));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let line = "forward = [\"8080:80\", \"5432:5432\"]";
+        assert!(text.contains(line) && text.contains("# mine"), "{text}");
+        assert!(!calls().contains("--set"), "it is not running");
+
+        control.start("u").unwrap();
+        set(&[(8080, 8000)]).unwrap();
+        assert!(calls().contains("forward --set 8080:8000"), "{}", calls());
+        // What the running VM does not take is not kept either.
+        std::fs::write(vm.join("taken"), "").unwrap();
+        refused(&[(8080, 80)], "Another program on that Mac has port 8080.");
+        let kept = control.settings("u").unwrap().forwards;
+        assert_eq!(kept, list(&[(8080, 8000)]));
+        std::fs::remove_file(vm.join("taken")).unwrap();
+        assert!(set(&[]).unwrap().forwards.is_empty());
+        assert!(calls().contains("forward --set none"));
+        control.stop("u", true).unwrap();
+
+        // The clone has none: the two could not run at once.
+        set(&[(8080, 80)]).unwrap();
+        let two = serde_json::from_str(r#"{"name":"two"}"#).unwrap();
+        let two = control.clone_vm("u", two).unwrap().id.unwrap();
+        assert!(control.settings(&two).unwrap().forwards.is_empty());
+        assert!(!set(&[(8080, 80)]).unwrap().forwards.is_empty());
     }
 
     #[test]
@@ -1236,7 +1448,6 @@ if ($verb eq 'create') {
         std::fs::write(vm.join("run/snapshot.bin"), "").unwrap();
         refused(clone(r#"{"name":"two"}"#), "is suspended");
         std::fs::remove_file(vm.join("run/snapshot.bin")).unwrap();
-        refused(clone(r#"{"name":"two","to":"mini"}"#), "not possible yet");
         refused(clone(r#"{"name":"vm"}"#), "already a VM");
         assert!(clone(r#"{"name":"../two"}"#).is_err());
 
