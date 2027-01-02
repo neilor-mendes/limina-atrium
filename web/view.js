@@ -310,7 +310,7 @@ function tasksPanel(tasks, open, nameOf, log) {
   const when = (ms) => (new Date(ms).toDateString() === today ? "" : `${new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" })} `) + clock(ms / 1000, { second: "2-digit" });
   const took = (ms) => (ms < 1000 ? "" : ms < 60000 ? `in ${Math.round(ms / 1000)} s` : `in ${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`);
   const stop = (t) => log && / to server$/.test(t.what) && button("Cancel", "", "h-6 px-2", { "data-do": "stop-copying", "data-task": t.id, "aria-label": `Cancel: ${t.what}, ${t.name}` });
-  const result = (t) => t.ended === null ? h("span", { class: "flex items-center gap-3" }, stateOf("busy", t.doing || "In progress"), stop(t)) : t.error !== null ? h("span", { class: "flex items-start gap-2 text-danger" }, icon("alert", "mt-0.5"), h("span", { class: "max-w-xl whitespace-normal wrap-anywhere" }, `Failed: ${t.error}`)) : h("span", { class: "flex items-center gap-2" }, icon("check", "text-success"), "Done", h("span", { class: "text-muted" }, took(t.ended - t.begun)));
+  const result = (t) => t.ended === null ? h("span", { class: "flex items-center gap-3" }, stateOf("busy", t.doing || "In progress"), stop(t)) : t.error !== null ? h("span", { class: "flex items-start gap-2 text-danger" }, icon("alert", "mt-0.5"), h("span", { class: "max-w-xl whitespace-normal wrap-anywhere" }, t.who === "Atrium" ? t.error : `Failed: ${t.error}`)) : h("span", { class: "flex items-center gap-2" }, icon("check", "text-success"), "Done", h("span", { class: "text-muted" }, took(t.ended - t.begun)));
   return h("section", null,
     h("h2", { class: "flex h-10 items-center border-t border-line px-2 text-help" }, h("button", { type: "button", class: "flex h-8 cursor-pointer items-center gap-2 rounded-control px-2 font-semibold hover:bg-hover", "data-do": "tasks", "aria-expanded": String(open) }, icon(open ? "down" : "right"), "Recent tasks"), h("span", { class: "text-muted", role: "status" }, going ? `${going} in progress` : ""), log && h("span", { class: "ml-auto px-2" }, link("#log", "Full Log"))),
     open && h("div", { class: "h-40 overflow-auto border-t border-line", "data-key": "list", tabindex: "0", "aria-label": "Recent tasks" }, tasks.length ? table(["Time", "Task", "Object", "Server", "Key", "Result"], tasks.map((t) => { const [name, server] = nameOf(t); return row(String(t.id), [when(t.begun), t.what, name, server, t.who, result(t)]); })) : h("p", { class: "p-4 text-help text-muted" }, "What is asked here, such as to start a VM, is listed here with what came of it.")));
@@ -335,9 +335,20 @@ function storageOf(site, { space, error }) {
       h("p", { class: "hint px-4 pb-4" }, "What new VMs with a system on them start from. The VMs there are do not need them."))];
 }
 
+const ALERTS = [["backups", "Backups", "One failed or was left out, or the VM did not start again after it."], ["runs", "VMs", "One stopped by itself, or was not started or shut down at the time set for it."], ["space", "Disk space", "Less than 10 GB is free for VMs, or a disk in a guest is 90% full. What is in a guest is known from Limina's agent."]];
+// What a server's Mac notifies of. `choice` is null until it is known.
+function alertsOf(site, { choice, error, said }) {
+  const wrong = error && h("div", { class: "banner flex gap-3", role: "alert", "data-key": "alerts wrong" }, icon("alert", "mt-1 text-danger"), h("p", { class: "min-w-0 wrap-anywhere" }, error));
+  if (!choice) return wrong || loading("alerts");
+  return [wrong, h("section", { class: "panel", "data-key": "alerts" }, h("h2", { class: "panel-title" }, `Notifications on ${site.name}`),
+    h("div", { class: "grid gap-4 p-4" }, ALERTS.map(([id, name, about]) => h("div", { class: "grid grid-cols-[auto_1fr] items-center gap-x-2" }, h("input", { id: `alert-${id}`, type: "checkbox", class: "check", checked: choice[id], "data-alert": id, disabled: Boolean(site.offline), "aria-describedby": `alert-${id}-about` }), h("label", { class: "label", for: `alert-${id}` }, name), h("p", { id: `alert-${id}-about`, class: "hint col-start-2" }, about)))),
+    h("div", { class: "flex flex-wrap items-center gap-3 border-t border-line p-4" }, button("Send a Test", "", "", { "data-do": "test-alert", "data-site": site.id, disabled: Boolean(site.offline) }), h("p", { class: "hint", role: "status" }, said))),
+  h("p", { class: "hint", "data-key": "about" }, "They are shown on that Mac, and come from Script Editor, as Atrium is not an app. If none arrives, allow them in System Settings, Notifications, Script Editor. What is not shown is still in the log.")];
+}
+
 function serverPageOf(site, route, picked, over) {
   const actions = [site.server && site.ours && button("Remove…", "", "", { "data-do": "remove", "data-site": site.id })];
-  const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"], ["storage", "Storage"]], tab: route.tab, to: (tab) => serverPage(site, tab) });
+  const top = head({ glyph: "server", title: site.name, state: site.offline ? stateOf("error", "Offline") : site.ready ? stateOf("running", "Connected") : stateOf("busy", "Connecting"), actions, tabs: [["summary", "Summary"], ["vms", "Virtual machines"], ["images", "Installer images"], ["storage", "Storage"], ...(may(site.role, "administrator") ? [["alerts", "Alerts"]] : [])], tab: route.tab, to: (tab) => serverPage(site, tab) });
   const key = `server ${site.id} ${route.tab}`;
   if (!site.ready && !site.offline) return [top, loading(key)];
   const note = site.offline && offlineNote(site);
@@ -348,6 +359,7 @@ function serverPageOf(site, route, picked, over) {
     return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
   }
   if (route.tab === "storage") return [top, scroll(key, note, storageOf(site, over.room))];
+  if (route.tab === "alerts" && may(site.role, "administrator")) return [top, scroll(key, note, alertsOf(site, over.alerts))];
   const { cpu, held } = used(site);
   const mac = site.mac;
   return [top, scroll(key, note, h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]" },

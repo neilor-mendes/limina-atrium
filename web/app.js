@@ -452,11 +452,47 @@ async function forgetImages(at) {
   lookTasks();
 }
 
+// What a server's Mac notifies of.
+let alerts = { key: "", choice: null, error: "", said: "", at: -Infinity };
+async function aboutAlerts(site, does) {
+  const asked = alerts;
+  asked.at = performance.now();
+  try {
+    await does(asked);
+    asked.error = "";
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    asked.error = e.message.endsWith(" 404.") || e.message.endsWith(" 405.") ? `The Atrium of ${site.name} is too old to notify. Update it there.` : why(e);
+  }
+  draw();
+}
+function lookAlerts(site) {
+  if (alerts.key !== site.id) alerts = { key: site.id, choice: null, error: "", said: "", at: -Infinity };
+  if (site.offline || performance.now() - alerts.at < 15000) return;
+  aboutAlerts(site, async (now) => (now.choice = await call("GET", `${site.base}/alerts`)));
+}
+async function testAlert(at) {
+  const site = siteOf(at.dataset.site);
+  alerts.said = "";
+  await aboutAlerts(site, async (now) => {
+    await call("POST", `${site.base}/alerts/test`);
+    now.said = `Sent to ${site.name}.`;
+  });
+  lookTasks();
+}
+$("main").addEventListener("change", async (event) => {
+  const kind = event.target.dataset.alert;
+  if (!kind) return;
+  const site = siteOf(route.site);
+  await aboutAlerts(site, async (now) => (now.choice = await call("POST", `${site.base}/alerts`, { ...now.choice, [kind]: event.target.checked })));
+  lookTasks();
+});
+
 function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots, room, only });
+const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -479,6 +515,7 @@ function page() {
   if (!site) return ["Atrium", gone("No such server", "It is not one of this Atrium's servers, or was removed.")];
   lookUsageOf(site);
   if (route.kind === "server" && route.tab === "storage" && site.ready) lookRoom(site);
+  if (route.kind === "server" && route.tab === "alerts" && site.ready && may(site.role, "administrator")) lookAlerts(site);
   if (route.kind === "server") return [`${site.name} – Atrium`, serverPageOf(site, route, picked, over())];
   const vm = vmOf(site, route.vm);
   if (!vm && !site.ready && !site.offline) return ["Atrium", loading("vm")];
@@ -653,6 +690,7 @@ const DO = {
   "go-back": goBack,
   "drop-shot": dropShot,
   "forget-images": forgetImages,
+  "test-alert": testAlert,
   "stop-copying": (at) => call("POST", `/api/transfers/${at.dataset.task}/cancel`).catch(() => {}).then(lookTasks),
   older: () => lookLog(true),
   plan: openPlanning,

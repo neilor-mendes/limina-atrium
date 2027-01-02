@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use objc2_foundation::{NSFileManager, NSString, NSURL};
 
+use crate::alerts;
 use crate::catalogue::{self, Image, Setup};
 use crate::clone;
 use crate::limina::{self, State, Vm};
@@ -237,6 +238,11 @@ impl Control {
         })
     }
 
+    /// How much room the disk the VMs are on has.
+    pub fn free_space(&self) -> Option<u64> {
+        alerts::free_at(&self.library())
+    }
+
     /// The ISOs in the images folder itself. A link is not one: it may lead out of it.
     fn images(&self) -> Result<Vec<String>> {
         let Some(dir) = &self.images else {
@@ -381,7 +387,7 @@ impl Control {
             // On another volume than the image it is a full copy.
             run_until(command, output, COPY_WAIT, || false)?;
             let disc = path.join("setup.iso");
-            setup.write_disc(name, &disc)?;
+            setup.write_disc(name, self.guest_tools().as_deref(), &disc)?;
             let grown = Drive::Disk {
                 index: 0,
                 size: Some(new.disk.clone()),
@@ -763,6 +769,13 @@ impl Control {
     }
 
     /// The firmware limina gives a VM with a window: beside it in the app, or in its build folder.
+    /// The folder with the agent and what installs it in a guest. An older limina has none.
+    fn guest_tools(&self) -> Option<PathBuf> {
+        let limina = self.limina.canonicalize().ok()?;
+        let dir = limina.parent()?.join("../Resources/guest");
+        dir.is_dir().then_some(dir)
+    }
+
     fn firmware(&self) -> Option<PathBuf> {
         let limina = self.limina.canonicalize().ok()?;
         let dir = limina.parent()?;

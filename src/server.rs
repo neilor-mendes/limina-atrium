@@ -26,9 +26,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::access::{self, ROLE, Role, Who};
+use crate::alerts::{self, Alerts};
 use crate::backups::{self, Backups};
 use crate::console::{self, Levers};
 use crate::control::{Clone as ToClone, Cloning, Control, Making, Means, New, Refusal};
+use crate::hours::{self, AllHours};
 use crate::keys::{self, Key, Keys};
 use crate::labels::{self, Labelled, Labels};
 use crate::limina::Vm;
@@ -107,6 +109,8 @@ pub struct Shared {
     pub chosen: Chosen,
     pub labels: Labels,
     pub backups: Backups,
+    pub hours: AllHours,
+    pub alerts: Alerts,
     pub transfers: Transfers,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
@@ -124,6 +128,8 @@ impl Shared {
             chosen: Chosen::at(beside("login.toml")),
             labels: Labels::at(beside("labels.toml")),
             backups: Backups::at(beside("backups.toml")),
+            hours: AllHours::at(beside("hours.toml")),
+            alerts: Alerts::at(beside("alerts.toml")),
             transfers: Transfers::default(),
             control,
             keys,
@@ -264,6 +270,9 @@ pub fn router(app: App, door: Door) -> Router {
             "/api/vms/{id}/snapshots/{snapshot}/delete",
             post(drop_snapshot),
         )
+        .route("/api/vms/{id}/hours", get(hours::show).post(hours::set))
+        .route("/api/vms/alerts", get(alerts::show).post(alerts::set))
+        .route("/api/vms/alerts/test", post(alerts::test))
         .route("/api/vms/storage", get(space::show))
         .route("/api/vms/storage/forget-images", post(space::forget_images))
         .route("/api/vms/usage/{span}", get(usage_of_all))
@@ -980,6 +989,10 @@ mod tests {
             ("POST", "/api/vms/no/agree", Role::Administrator),
             ("GET", "/api/vms/u/snapshots", Role::Viewer),
             ("GET", "/api/vms/u/login", Role::Viewer),
+            ("GET", "/api/vms/u/hours", Role::Viewer),
+            ("POST", "/api/vms/no/hours", Role::Administrator),
+            ("GET", "/api/vms/alerts", Role::Administrator),
+            ("POST", "/api/vms/alerts", Role::Administrator),
             ("GET", "/api/vms/u/backups", Role::Viewer),
             ("GET", "/api/vms/no/backups/now", Role::Viewer),
             ("POST", "/api/vms/no/backups/now", Role::Operator),

@@ -134,6 +134,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/{id}/agent` | the command that installs it over SSH, for a guest without one |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
+| `GET`, `POST /api/vms/{id}/hours` | body `{"hours": {"days": [1, 2], "start": "08:00", "stop": "18:00"}}` starts it and shuts it down then; 0 is Sunday, `start` or `stop` can be left out, and `null` for `hours` ends it |
+| `GET`, `POST /api/vms/alerts` | what the Mac notifies of: `{"backups": true, "runs": true, "space": true}` |
+| `POST /api/vms/alerts/test` | show a notification there now |
 | `GET`, `POST /api/vms/{id}/snapshots` | its snapshots, newest first; body `{"name": "before the upgrade"}` takes one |
 | `POST /api/vms/{id}/snapshots/{snapshot}/restore` | go back to one; answers the snapshot of how the VM was until then |
 | `POST /api/vms/{id}/snapshots/{snapshot}/delete` | delete one |
@@ -210,6 +213,9 @@ it first starts, and takes its name as its host name. The user has sudo without 
 password is for the Console, and SSH takes only the key. The VM keeps what it was told, with a hash of
 the password, on a small disc in its folder, `setup.iso`, which can be detached in Hardware after the
 first start.
+
+Such a VM has limina's agent from its first start, which tells its disks and addresses and lets
+Atrium shut it down in order. It is on that disc too, if the limina here comes with one.
 
 An image is downloaded over HTTPS when it is first asked for, checked against the checksum the
 distribution has beside it, and kept in `~/Library/Caches/Limina Atrium` (or `$ATRIUM_CACHE`), one of
@@ -316,6 +322,31 @@ back to one or deletes one; an operator can make one with **Back Up Now**.
 Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM back whose folder is
 gone, copy `files` to limina's library as `<name>.liminavm`. Schedules are in `backups.toml`, beside
 the keys.
+
+## Running hours
+
+**Running hours**, in a VM's **Options**, has Atrium start it, shut it down, or both, on some days of
+the week, in the Mac's time. A time to shut down that is earlier than the one to start is on the next
+day. Only an administrator sets them.
+
+- The guest is asked to shut down, and is not forced to. Nobody is asked first.
+- A VM started or stopped by hand in between stays so until the next of its times.
+- If the Mac was asleep or Atrium not running at the time, a start is made up for while the hours
+  last, and a shutdown only within half an hour: later the VM is left to whoever uses it.
+- A backup being made at the time is waited for.
+
+They are in `hours.toml`, beside the keys.
+
+## Alerts
+
+Atrium notifies on the Mac it runs on when a scheduled backup fails or is left out, when a VM stops by
+itself or is not started or shut down at its time, when less than 10 GB is free for VMs, and when a
+disk in a guest is 90% full, which is known from limina's agent. Of a disk it does so once, until
+there is room again. Each is in **Recent tasks** and the log too. **Alerts**, on a server's page,
+turns each kind off and sends a test.
+
+macOS shows them as Script Editor's, as Atrium is not an app. If none arrives, allow them in **System
+Settings ▸ Notifications ▸ Script Editor**.
 
 ## Disk space
 

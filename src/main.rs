@@ -3,11 +3,13 @@
 //! Atrium: a browser UI for the limina VMs on this Mac.
 
 mod access;
+mod alerts;
 mod backups;
 mod catalogue;
 mod clone;
 mod console;
 mod control;
+mod hours;
 mod identity;
 mod keys;
 mod labels;
@@ -324,6 +326,7 @@ async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How)
     let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
     shared.at_login.store(login::is_on(port), Ordering::Relaxed);
     backups::keep_making(shared.clone());
+    alerts::keep_watching(shared.clone());
     transfer::clear_left(shared.clone());
     if at_login {
         tokio::spawn(tasks::start_chosen(shared.clone()));

@@ -396,6 +396,18 @@ impl Tasks {
         self.end(task, error.as_deref());
     }
 
+    /// Record that something went wrong by itself.
+    pub fn alarm(&self, what: &'static str, vm: Option<&str>, name: &str, why: &str) {
+        let job = Job {
+            what,
+            server: None,
+            vm: vm.map(str::to_string),
+            name: name.into(),
+        };
+        let task = self.begin("Atrium", &job, None);
+        self.end(task, Some(why));
+    }
+
     /// Begin one that goes on after its request was answered. `server` is the one its VM is on, by
     /// id and name.
     pub fn begin_long(
@@ -444,6 +456,11 @@ impl Tasks {
             )?;
             Ok(0)
         });
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.list().unwrap().len()
     }
 
     /// The newest first.
@@ -535,6 +552,8 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["keys", "role"] if method == Method::POST => ("Change key role", None),
         ["keys", "revoke"] if method == Method::POST => ("Revoke key", None),
         ["vms", "new"] if method == Method::POST => ("Create VM", None),
+        ["vms", "alerts"] if method == Method::POST => ("Change alerts", None),
+        ["vms", "alerts", "test"] if method == Method::POST => ("Test alerts", None),
         ["vms", "storage", _] if method == Method::POST => ("Delete downloaded images", None),
         ["vms", id, "snapshots"] if method == Method::POST => {
             ("Take snapshot", Some(id.to_string()))
@@ -577,6 +596,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "forwards" => "Change port forwarding",
                 "agent" => "Update agent",
                 "login" => "Change start at login",
+                "hours" => "Change running hours",
                 "labels" => "Change folder and tags",
                 "template" => "Change template",
                 _ => return None,

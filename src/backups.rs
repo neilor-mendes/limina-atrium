@@ -22,7 +22,9 @@ use axum::extract::{Path as At, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use crate::alerts::Kind;
 use crate::control::Refusal;
+use crate::hours;
 use crate::keys::save_private;
 use crate::server::{Failure, Shared, blocking};
 use crate::snapshots::{self, Snapshot};
@@ -30,7 +32,7 @@ use crate::snapshots::{self, Snapshot};
 /// How often it is looked whether one is due.
 const LOOK: Duration = Duration::from_secs(15);
 /// A backup this late does not shut a VM down any more.
-const LATE: i64 = 30 * 60;
+pub const LATE: i64 = 30 * 60;
 
 /// When, in the Mac's own time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,16 +57,8 @@ impl When {
 
     /// The time it is `days` after the day `now` is in, if it is one of its days.
     fn on(&self, now: i64, days: i32) -> Option<i64> {
-        // SAFETY: both only read and write what they are given.
-        unsafe {
-            let mut day = std::mem::zeroed::<libc::tm>();
-            libc::localtime_r(&now, &mut day);
-            day.tm_mday += days;
-            (day.tm_hour, day.tm_min, day.tm_sec) = (self.hour, self.minute, 0);
-            day.tm_isdst = -1;
-            let at = libc::mktime(&mut day);
-            self.weekday.is_none_or(|d| d == day.tm_wday).then_some(at)
-        }
+        let (at, weekday) = on_day(now, days, self.hour, self.minute);
+        self.weekday.is_none_or(|d| d == weekday).then_some(at)
     }
 
     fn last(&self, now: i64) -> i64 {
@@ -75,6 +69,20 @@ impl When {
     fn next(&self, now: i64) -> i64 {
         let all = (0..=7).filter_map(|days| self.on(now, days));
         all.filter(|at| *at > now).min().unwrap_or(i64::MAX)
+    }
+}
+
+/// That time of the day that is `days` after the one `now` is in, and its weekday.
+pub fn on_day(now: i64, days: i32, hour: i32, minute: i32) -> (i64, i32) {
+    // SAFETY: both only read and write what they are given.
+    unsafe {
+        let mut day = std::mem::zeroed::<libc::tm>();
+        libc::localtime_r(&now, &mut day);
+        day.tm_mday += days;
+        (day.tm_hour, day.tm_min, day.tm_sec) = (hour, minute, 0);
+        day.tm_isdst = -1;
+        let at = libc::mktime(&mut day);
+        (at, day.tm_wday)
     }
 }
 
@@ -162,12 +170,17 @@ impl Backups {
         Ok(self.of(vm)?.map(|s| s.into))
     }
 
+    /// Whether one of it is being made.
+    pub fn is_making(&self, vm: &str) -> bool {
+        self.going().get(vm).is_some_and(|g| !g.is_over())
+    }
+
     fn going(&self) -> MutexGuard<'_, HashMap<String, Going>> {
         self.going.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.unwrap_or_default().as_secs() as i64
 }
@@ -302,6 +315,8 @@ pub fn keep_making(app: Arc<Shared>) {
             if let Err(e) = make_due(&app, now()) {
                 eprintln!("looking for backups to make: {e:#}");
             }
+            // After those, which are to be over before a VM is stopped for the day.
+            hours::keep(&app, now());
             std::thread::sleep(LOOK);
         }
     });
@@ -318,7 +333,10 @@ fn start_again(app: &Shared) {
             && vm.pid.is_none()
         {
             app.tasks.carry_out("Backups", "Start", &id, &vm.name, |_| {
-                app.control.start(&id).err().map(|e| e.to_string())
+                let error = app.control.start(&id).err()?.to_string();
+                let why = format!("It did not start again after a backup: {error}");
+                app.alerts.tell(Kind::Backup, &vm.name, &why);
+                Some(error)
             });
         }
     }
@@ -338,6 +356,11 @@ fn make_due(app: &Arc<Shared>, now: i64) -> Result<()> {
             let why = "The Mac was asleep or Atrium was not running at the time, and the VM is in \
                        use now, so it was not shut down. The next backup is at the usual time.";
             app.backups.note(&id, |s| s.error = Some(why.into()))?;
+            app.alerts.tell(
+                Kind::Backup,
+                &vm.name,
+                "It was not backed up, as it was in use.",
+            );
             app.tasks
                 .carry_out("Backups", "Back up", &id, &vm.name, |_| {
                     Some(why.to_string())
@@ -352,7 +375,10 @@ fn make_due(app: &Arc<Shared>, now: i64) -> Result<()> {
         std::thread::spawn(move || {
             app.tasks
                 .carry_out("Backups", "Back up", &id, &vm.name, |say| {
-                    run(&app, &id, say)
+                    let error = run(&app, &id, say)?;
+                    let why = format!("The backup failed: {error}");
+                    app.alerts.tell(Kind::Backup, &vm.name, &why);
+                    Some(error)
                 });
         });
     }
