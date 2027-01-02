@@ -2,11 +2,23 @@
 
 # Atrium
 
-A browser UI for the [limina](https://github.com/liminavm/limina) VMs on a Mac. This first version
-lists them, makes and deletes them, starts, resumes and stops them, changes their settings and drives, and shows
-their serial console, from a browser on the same Mac.
+A browser UI for the [limina](https://github.com/liminavm/limina) VMs on one Mac or several. From a
+browser, on the same Mac or another machine, it can:
 
-It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build.
+- make VMs, from Debian, Ubuntu or Fedora images, an ISO, or another VM, and delete them
+- start, stop and suspend them, by hand, at login or at [set hours](#running-hours)
+- show their [screen as live video](#screen-a-trial), with the clipboard, and their
+  [serial console](#serial-console)
+- change their [hardware](#settings-and-drives): disks, CD-ROMs, network cards, ports and shared folders
+- keep [snapshots](#snapshots) and [backups](#backups), and copy or move VMs to another Mac
+- give each person a [key with a role](#keys), keep a [log](#log), and [notify](#alerts) of trouble
+
+[From a shell](#from-a-shell), `atrium vm` does much of the same for scripts.
+
+It needs Limina.app in `/Applications` (or `--limina <path to the command>`) and Rust to build. Some
+of it needs a limina newer than its releases: live video and the clipboard, several network cards,
+forwarded ports, a display without a window, and growing a guest's file system. With an older one the
+rest still works, and the screen is shown as pictures.
 
 ```sh
 cargo build --release
@@ -15,6 +27,13 @@ target/release/atrium serve --create-key    # makes a key, prints it once, and s
 
 Open <http://localhost:7345> and sign in with the key. Later, `atrium serve` is enough. VMs go on
 running when Atrium ends, and those started elsewhere are listed and stopped the same.
+
+To update it, build it again and restart it. If it [starts at login](#at-login), that is:
+
+```sh
+cargo build --release
+launchctl kickstart -k gui/$(id -u)/app.limina.atrium
+```
 
 ## Keys
 
@@ -42,9 +61,9 @@ Each key has a role:
 | administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
 
 One made in a terminal is an administrator's unless told otherwise, as are those from before there
-were roles. An administrator also manages them in the page, under **Keys**, where the last
-administrator's key cannot be taken away. Give people the least that does: a console can show what
-the guest prints, and an operator who types in one may have a root shell there.
+were roles. An administrator also manages them in the page: **Keys** is in the menu at their name, at
+the top right. The last administrator's key cannot be taken away. Give people the least that does: a
+console can show what the guest prints, and an operator who types in one may have a root shell there.
 
 What this does and does not protect:
 
@@ -111,6 +130,37 @@ the fingerprint you compared, and does not send the key to one that shows anothe
   roles does not show its consoles to a viewer, since it could not keep them from typing.
 - The list is in `servers.toml` beside the keys. Servers added to another Atrium are not shown.
 
+## From a shell
+
+`atrium vm` asks an Atrium that runs, as a browser does: what it does is in the log under its key's
+name, and within that key's role. Make it a key of its own:
+
+```sh
+export ATRIUM_KEY=$(atrium key create scripts --role operator)
+
+atrium vm list
+atrium vm start web
+atrium vm snapshot web "before the upgrade"
+atrium vm stop web --wait 60 || atrium vm stop web --force
+atrium vm list --json | jq -r '.[] | select(.state == "running") | .name'
+```
+
+There are also `show`, `suspend`, `clone`, `snapshots` and `backup`; `atrium vm --help` has them all.
+A VM is named by its name or its id. What fails says why on the standard error, and ends with a
+status that is not 0. `--json` prints what the API answers.
+
+`atrium api` asks anything else of what is listed below:
+
+```sh
+atrium api GET /api/vms/storage
+atrium api POST /api/vms/$id/labels '{"folder": "Work", "tags": ["web"]}'
+```
+
+It asks `http://localhost:7345`. Another Mac is named with `--url https://192.168.1.20:7345` and with
+`--fingerprint`, which `atrium fingerprint` says there, or with `ATRIUM_URL` and `ATRIUM_FINGERPRINT`.
+A server that was added to the one that is asked is `--on` and its name. A VM that asks for an
+agreement is not started from here: agree to it in the browser.
+
 ## API
 
 `Authorization: Bearer <key>`. Errors are `{"error": "…"}`.
@@ -164,7 +214,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
 | `POST /api/vms/{id}/forwards` | body `{"forwards": [{"host": 8080, "guest": 80}]}` has these ports of the Mac lead to the guest's, and no others; also of a running VM |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
-| `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
+| `GET /api/vms/{id}/screen` | a WebSocket with its screen, as video or pictures; a trial, and it will change |
 | `GET /api/me` | the name and role of the key this is asked with |
 | `GET`, `POST /api/keys` | the keys; body `{"name": "tv", "role": "viewer"}` makes one and answers it |
 | `POST /api/keys/role`, `POST /api/keys/revoke` | body with the `name`, and the new `role` |
@@ -391,9 +441,19 @@ limina could learn it shows a dash until it does. Its logo is before the VM's na
 Linux without one here.
 
 A VM's summary charts its CPU and memory over the last hour or day, and a server's those of its VMs
-together, from what limina records while they run. **Suspend** writes a VM's session to the disk, and
+together, from what limina records while they run.
+
+The **Memory** of a VM is what its guest says its programs use, out of what the VM has. Linux fills
+most of the rest with files it read, which it gives up when it needs the room. What the VM **takes of
+the Mac** is another figure: those files too, and the graphics and devices it takes to run it. So it
+can be more than the VM's own memory. The chart, and the memory of a server, are of that one.
+
+**Suspend** writes a VM's session to the disk, and
 its next start goes on from there; a guest that cannot go quiet, as one with a shared folder, is
 woken again.
+
+The name and role at the right of the top bar open a menu with **Keys**, for an administrator, and
+**Sign Out**. On a narrow page it is a picture of a person.
 
 The button at the left of the top bar hides the servers and VMs, for more room, and shows them again.
 
@@ -469,22 +529,37 @@ VM without one.
 Escape while you only watch, ends it. While the VM has your keyboard and mouse the buttons stay out
 of its way: move the pointer to the top edge of the page for them.
 
-It asks limina for a picture of the screen again and again, and sends the changed ones as PNG, one
-at a time. That and the input are limina's debugging aids (`limina debug <vm> capture still`, and
-the `input-inject` lever, which other programs you run can use too while it is on). Measured with
-Debian's graphical installer at 1920×1200, in Chrome on the same Mac (an 8-core, 8 GB one):
+Desktops turn the screen off after some minutes without use. The page then says so, and **Wake
+Screen** moves the guest's pointer a little to have it on again; the guest may ask for its password.
+It takes an operator's key.
 
-| | |
-|---|---|
-| a key press to the repainted page | 57 ms in the middle, 81 ms at most, of 24 |
-| a list scrolling all the time | 20 pictures a second, 54 Mbit/s |
-| CPU meanwhile, in percent of one core | 17 in limina, 2 in Atrium |
-| CPU while nothing changes | 5 in limina, 1 in Atrium |
+limina sends the screen as H.264 video from the Mac's own encoder, and once nothing moves, the last
+frame exact. No more than three frames are on their way at once: a slow connection gets fewer of
+them, and of a lower quality, but not late ones. Four can watch a VM at once. Measured with a Debian
+desktop at 1280×800, in Chrome on the same Mac (an 8-core, 8 GB one):
 
-So it does for installers, settings and office work on a local network. It does not for video, and a
-slow connection gets few pictures. There is no sound or clipboard, only the main display is shown,
-and the pointer keeps the browser's shape. Keys the browser or macOS keeps, such as Command-W, do
-not reach the guest.
+| | as video | as pictures |
+|---|---|---|
+| a key press to the repainted page, in the middle of 24 | 18 ms | 27 ms |
+| the same, at most | 23 ms | 41 ms |
+| a terminal scrolling all the time, frames a second | 29 | 27 |
+| Mbit/s meanwhile | 10 | 39 |
+| CPU meanwhile, in percent of one core: limina, Atrium | 10, 1 | 13, 2 |
+| CPU while nothing changes | 0, 0 | 4, 1 |
+
+It is sent as pictures, PNGs of limina's debugging aid `capture still`, when the limina is an older
+one, or when the browser plays no video on this page: browsers do only on `localhost` and over HTTPS.
+
+**The clipboard** is shared while the VM has your keyboard and mouse, and the screen comes as video.
+Text you copy in the guest goes to your clipboard; where the browser does not allow that, a button
+offers it. Command-V on a Mac, or Ctrl-V elsewhere, gives the guest your text and then presses Ctrl-V
+there, and with Shift, Ctrl-Shift-V, which terminals want. The guest needs limina's session helper or
+`spice-vdagent`, which most desktops install. The clipboard of the Mac that runs the VM is not
+touched.
+
+Input is a debugging aid of limina's, the `input-inject` lever, which other programs you run can use
+too while it is on. There is no sound, only the main display is shown, and the pointer keeps the
+browser's shape. Keys the browser or macOS keeps, such as Command-W, do not reach the guest.
 
 ## How it is built
 
@@ -496,6 +571,11 @@ not reach the guest.
   window, since its command has no verb for that.
 - `src/keys.rs`, `src/tries.rs`, `src/identity.rs`, `src/server.rs`: the keys, slowing down wrong
   ones, the certificate, and the HTTP side.
+- `src/access.rs`: the roles, and what each request needs.
+- `src/cli.rs`: `atrium vm` and `atrium api`, which ask a server that runs.
+- `src/login.rs`, `src/hours.rs`: starting at login, and the running hours.
+- `src/alerts.rs`: the notifications on the Mac.
+- `src/catalogue.rs`, `src/uploads.rs`: the system images for new VMs, and the ISOs sent from a browser.
 - `src/clone.rs`: says what a clone is made of, and makes it.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
@@ -505,7 +585,8 @@ not reach the guest.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
 - `src/console.rs`: the serial console, from the supervisor's own socket.
-- `src/screen.rs`: the screen, a trial.
+- `src/screen.rs`: the screen, a trial: limina's video passed on to the page, or pictures, and the
+  clipboard. `web/screen.js` plays it with the browser's own decoder.
 - `web/`: the page, plain files built into the program. The terminal is
   [xterm.js](https://xtermjs.org) 6.0.0, in `web/vendor/`.
 
@@ -525,8 +606,7 @@ and then build Atrium, which carries the file inside it.
 
 ## Next
 
-- Video instead of pictures, for slow connections and for what moves, which needs limina to hand
-  out its encoder's frames as they come.
+- Sound on the Screen page, which needs limina to hand that out as it does the video.
 
 ## License
 

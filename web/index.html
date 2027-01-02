@@ -40,10 +40,8 @@
     <label class="hidden h-8 w-full max-w-md items-center gap-2 rounded-control bg-chrome-field px-3 focus-within:outline-2 focus-within:outline-chrome-ink sm:flex" data-icon="search"><input id="find" type="search" class="w-full bg-transparent text-body text-chrome-ink outline-none placeholder:text-chrome-muted" placeholder="Search VMs and servers" aria-label="Search VMs and servers" autocomplete="off"></label>
     <div class="ml-auto flex items-center gap-1">
       <button id="new-vm" class="chrome-btn max-sm:px-2 ring-1 ring-chrome-muted ring-inset" data-icon="plus"><span class="max-sm:sr-only">New VM</span></button>
-      <a id="keys" href="#keys" class="chrome-btn max-sm:px-2" data-icon="key" hidden><span class="max-sm:sr-only">Keys</span></a>
       <button id="theme" class="chrome-btn px-2" data-icon="theme" aria-label="Light or dark" title="Light or dark"></button>
-      <span id="who" class="max-w-56 truncate px-2 text-help text-chrome-muted max-md:hidden"></span>
-      <button id="sign-out" class="chrome-btn">Sign Out</button>
+      <button id="account" class="chrome-btn max-md:px-2" data-icon="person" popovertarget="account-menu"><span id="who" class="max-w-56 truncate max-md:sr-only"></span><span class="flex max-md:hidden" data-icon="down"></span></button>
     </div>
   </header>
   <div class="relative flex min-h-0 flex-1">
@@ -58,6 +56,11 @@
   </div>
 </div>
 <div id="menu" class="menu" popover></div>
+<div id="account-menu" class="menu" popover>
+  <p id="account-who" class="max-w-64 truncate px-3 py-1 text-help text-muted md:hidden"></p>
+  <a id="keys" href="#keys" class="menu-item gap-2" data-icon="key" hidden>Keys</a>
+  <button id="sign-out" type="button" class="menu-item gap-2" data-icon="leave">Sign Out</button>
+</div>
 <dialog id="adding" class="dialog max-w-md" aria-labelledby="adding-title">
   <h2 id="adding-title" class="text-heading">Add a server</h2>
   <form id="adding-form" class="form mt-2 grid gap-3">

@@ -366,6 +366,8 @@ pub(crate) mod tests {
     pub(crate) struct Supervisor {
         pid: i32,
         pub(crate) lever: Arc<AtomicBool>,
+        /// The guest's screen is off, until there is input.
+        pub(crate) dark: Arc<AtomicBool>,
         lock: Option<std::fs::File>,
     }
 
@@ -376,6 +378,7 @@ pub(crate) mod tests {
             let own = i32::try_from(std::process::id()).unwrap();
             let pid = own * 1000 + 100_000_000 + NEXT.fetch_add(1, Ordering::SeqCst);
             let lever = Arc::new(AtomicBool::new(false));
+            let dark = Arc::new(AtomicBool::new(false));
             for debug in [false, true] {
                 let path = if debug {
                     limina::debug_socket(pid)
@@ -383,11 +386,11 @@ pub(crate) mod tests {
                     limina::socket(pid)
                 };
                 let listener = UnixListener::bind(path).unwrap();
-                let lever = lever.clone();
+                let (lever, dark) = (lever.clone(), dark.clone());
                 std::thread::spawn(move || {
                     for s in listener.incoming() {
-                        let lever = lever.clone();
-                        std::thread::spawn(move || answer(s.unwrap(), &lever));
+                        let (lever, dark) = (lever.clone(), dark.clone());
+                        std::thread::spawn(move || answer(s.unwrap(), &lever, &dark));
                     }
                 });
             }
@@ -397,6 +400,7 @@ pub(crate) mod tests {
             Self {
                 pid,
                 lever,
+                dark,
                 lock: Some(lock),
             }
         }
@@ -409,7 +413,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn answer(mut s: std::os::unix::net::UnixStream, lever: &AtomicBool) {
+    fn answer(mut s: std::os::unix::net::UnixStream, lever: &AtomicBool, dark: &AtomicBool) {
         let mut line = String::new();
         BufReader::new(s.try_clone().unwrap())
             .read_line(&mut line)
@@ -419,13 +423,14 @@ pub(crate) mod tests {
             "info" => s.write_all(b"parked no\nok\n").unwrap(),
             "status" => {
                 let on = if on { "on" } else { "off" };
-                write!(s, "lever console-input {on} LIMINA_CONSOLE_INPUT x\nok\n").unwrap();
+                writeln!(s, "lever console-input {on} LIMINA_CONSOLE_INPUT x").unwrap();
+                write!(s, "lever input-inject {on} LIMINA_INPUT_INJECT x\nok\n").unwrap();
             }
-            "lever console-input on" => {
+            "lever console-input on" | "lever input-inject on" => {
                 lever.store(true, Ordering::SeqCst);
                 s.write_all(b"ok\n").unwrap();
             }
-            "lever console-input off" => {
+            "lever console-input off" | "lever input-inject off" => {
                 lever.store(false, Ordering::SeqCst);
                 s.write_all(b"ok\n").unwrap();
             }
@@ -443,18 +448,53 @@ pub(crate) mod tests {
                     }
                 }
             }
+            "screen" => {
+                let frame = |s: &mut std::os::unix::net::UnixStream, kind: u8, what: &str| {
+                    let mut bytes = vec![kind];
+                    bytes.extend((what.len() as u32).to_be_bytes());
+                    bytes.extend(what.as_bytes());
+                    let _ = s.write_all(&bytes);
+                };
+                s.write_all(b"ok\n").unwrap();
+                while dark.load(Ordering::SeqCst) {
+                    frame(&mut s, b'n', "nothing on its main display");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                frame(&mut s, b'k', "FRAME");
+                for asked in BufReader::new(s.try_clone().unwrap()).lines() {
+                    match asked.unwrap_or_default().as_str() {
+                        "clipboard on" => frame(&mut s, b'c', "from the guest"),
+                        "clipboard off" => {}
+                        asked => frame(&mut s, b'd', &format!("[{asked}]")),
+                    }
+                }
+            }
+            capture if capture.starts_with("capture still") => {
+                s.write_all(b"err the guest has not flipped a frame\n")
+                    .unwrap();
+            }
+            input if input.starts_with("input ") => {
+                let on = lever.load(Ordering::SeqCst);
+                if on {
+                    dark.store(false, Ordering::SeqCst);
+                }
+                let said: &[u8] = if on { b"ok\n" } else { b"err off\n" };
+                let _ = s.write_all(&said.repeat(2));
+            }
+            // A connection for input that has none yet.
+            "" => {}
             other => panic!("asked {other}"),
         }
     }
 
-    struct Site {
+    pub(crate) struct Site {
         dir: tempfile::TempDir,
         app: Arc<Shared>,
         key: String,
         port: u16,
     }
 
-    async fn site() -> Site {
+    pub(crate) async fn site() -> Site {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
@@ -478,12 +518,16 @@ pub(crate) mod tests {
     }
 
     impl Site {
-        fn bundle(&self) -> std::path::PathBuf {
+        pub(crate) fn bundle(&self) -> std::path::PathBuf {
             self.dir.path().join("vm.liminavm")
         }
 
-        async fn open(&self, headers: &[(&'static str, String)]) -> tungstenite::Result<Client> {
-            let url = format!("ws://127.0.0.1:{}/api/vms/u/console", self.port);
+        pub(crate) async fn open(
+            &self,
+            what: &str,
+            headers: &[(&'static str, String)],
+        ) -> tungstenite::Result<Client> {
+            let url = format!("ws://127.0.0.1:{}/api/vms/u/{what}", self.port);
             let mut request = url.into_client_request()?;
             for (name, value) in headers {
                 request.headers_mut().insert(*name, value.parse().unwrap());
@@ -491,7 +535,7 @@ pub(crate) mod tests {
             Ok(tokio_tungstenite::connect_async(request).await?.0)
         }
 
-        fn bearer(&self) -> (&'static str, String) {
+        pub(crate) fn bearer(&self) -> (&'static str, String) {
             ("authorization", format!("Bearer {}", self.key))
         }
     }
@@ -533,10 +577,11 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_console_needs_a_key_and_a_page_of_this_server() {
         let site = site().await;
-        let refused = async |headers: &[(&'static str, String)]| match site.open(headers).await {
-            Err(tungstenite::Error::Http(r)) => r.status().as_u16(),
-            other => panic!("{:?}", other.map(|_| ())),
-        };
+        let refused =
+            async |headers: &[(&'static str, String)]| match site.open("console", headers).await {
+                Err(tungstenite::Error::Http(r)) => r.status().as_u16(),
+                other => panic!("{:?}", other.map(|_| ())),
+            };
         assert_eq!(refused(&[]).await, 401);
         let other = ("origin", "http://localhost:3000".to_string());
         assert_eq!(refused(&[site.bearer(), other]).await, 403);
@@ -548,7 +593,7 @@ pub(crate) mod tests {
     async fn it_watches_until_asked_to_type_and_leaves_the_lever_as_it_was() {
         let site = site().await;
         let vm = Supervisor::start(&site.bundle());
-        let mut a = site.open(&[site.bearer()]).await.unwrap();
+        let mut a = site.open("console", &[site.bearer()]).await.unwrap();
         until(&mut a, "backlog", |b, s| {
             b == "backlog" && s["live"] == true
         })
@@ -563,7 +608,7 @@ pub(crate) mod tests {
         a.send(tungstenite::Message::binary("ls")).await.unwrap();
         until(&mut a, "echo", |b, _| b == "ls").await;
 
-        let mut b = site.open(&[site.bearer()]).await.unwrap();
+        let mut b = site.open("console", &[site.bearer()]).await.unwrap();
         b.send(tungstenite::Message::text("type")).await.unwrap();
         until(&mut b, "typing", |_, s| s["typing"] == true).await;
         a.send(tungstenite::Message::text("watch")).await.unwrap();
@@ -593,7 +638,7 @@ pub(crate) mod tests {
         let logs = site.bundle().join("logs");
         std::fs::create_dir(&logs).unwrap();
         std::fs::write(logs.join("console.log"), "last time").unwrap();
-        let mut ws = site.open(&[site.bearer()]).await.unwrap();
+        let mut ws = site.open("console", &[site.bearer()]).await.unwrap();
         until(&mut ws, "log", |b, s| {
             b == "last time" && s["live"] == false
         })
@@ -617,7 +662,7 @@ pub(crate) mod tests {
     async fn it_ends_with_its_key() {
         let site = site().await;
         let vm = Supervisor::start(&site.bundle());
-        let mut ws = site.open(&[site.bearer()]).await.unwrap();
+        let mut ws = site.open("console", &[site.bearer()]).await.unwrap();
         ws.send(tungstenite::Message::text("type")).await.unwrap();
         until(&mut ws, "typing", |_, s| s["typing"] == true).await;
         site.app.keys.revoke("test", false).unwrap();
@@ -638,7 +683,10 @@ pub(crate) mod tests {
         let vm = Supervisor::start(&site.bundle());
         let key = site.app.keys.create("tv", Role::Viewer).unwrap();
         let bearer = ("authorization", format!("Bearer {key}"));
-        let mut ws = site.open(std::slice::from_ref(&bearer)).await.unwrap();
+        let mut ws = site
+            .open("console", std::slice::from_ref(&bearer))
+            .await
+            .unwrap();
         until(&mut ws, "backlog", |b, s| {
             b == "backlog" && s["watch_only"] == true
         })

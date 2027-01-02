@@ -77,6 +77,12 @@ function meter(part, whole, classes = "") {
   return h("div", { class: `meter ${classes}` }, h("i", { class: full >= 90 && "nearly", "data-full": full }));
 }
 const small = (part, whole, words) => h("div", { class: "flex items-center gap-2" }, meter(part, whole, "w-16"), h("span", null, words));
+// What a VM uses of its own memory, as its guest says, and what it takes of the Mac: that is the
+// guest's and what it takes to run it, so it can be more than the VM has.
+function memoryOf({ usage, memory }) {
+  const used = (usage?.in_use_mib ?? 0) * 2 ** 20;
+  return { used, known: used > 0, whole: bytesOf(memory), words: used ? `${gb(used)} of ${sizeOf(memory)}` : "", mac: usage ? gb(usage.held_mib * 2 ** 20) : "" };
+}
 const gauge = (title, part, whole, words) => h("div", { class: "grid content-start gap-1" }, h("p", { class: "flex justify-between" }, h("span", { class: "text-muted" }, title), h("span", { class: "font-semibold" }, whole ? `${percent(part, whole)}%` : "—")), meter(part, whole), h("p", { class: "hint" }, words));
 
 const table = (heads, rows) => h("div", { class: "overflow-x-auto" }, h("table", { class: "table" }, h("thead", null, h("tr", null, heads.map((head) => h("th", { scope: "col" }, head)))), h("tbody", null, rows)));
@@ -162,7 +168,7 @@ function vmTable(list, { picked, withServer } = {}) {
     const key = named(site, vm);
     const [state, word, more] = doing(site, vm);
     const wrong = site.failed.get(vm.id) || vm.problem;
-    const bytes = bytesOf(vm.memory);
+    const memory = memoryOf(vm);
     return row(`${key} ${vm.name}`, [
       ...(picked ? [h("input", { type: "checkbox", class: "check block", "data-do": "pick", "data-vm": key, "aria-label": `Pick ${vm.name}`, disabled: !canUse(vm), checked: picked.has(key) })] : []),
       [h("div", { class: "flex items-center gap-2" }, logo(vm.system), link(pageOf(site, vm), vm.name)), (vm.folder || vm.tags?.length > 0) && h("div", { class: "mt-1 flex flex-wrap items-center gap-2" }, vm.folder && h("span", { class: "text-muted" }, vm.folder), vm.tags?.length > 0 && chips(vm.tags)), wrong && h("p", { class: "problem max-w-md" }, wrong)],
@@ -170,7 +176,7 @@ function vmTable(list, { picked, withServer } = {}) {
       ...(withServer ? [link(serverPage(site), site.name)] : []),
       vm.system || "—",
       vm.usage ? small(vm.usage.cpu_permille, 1000, `${Math.round(vm.usage.cpu_permille / 10)}%`) : vm.cpus ? h("span", { class: "text-muted" }, many(vm.cpus, "CPU")) : "",
-      vm.usage && bytes ? small(vm.usage.held_mib * 2 ** 20, bytes, `${gb(vm.usage.held_mib * 2 ** 20)} of ${sizeOf(vm.memory)}`) : vm.memory ? h("span", { class: "text-muted" }, sizeOf(vm.memory)) : "",
+      memory.known && memory.whole ? small(memory.used, memory.whole, memory.words) : vm.usage ? `${memory.mac} of the Mac` : vm.memory ? h("span", { class: "text-muted" }, sizeOf(vm.memory)) : "",
       reached(vm).map((at) => h("div", null, at)),
       vm.id ? h("div", { class: "pinned text-right" }, button("", "more", "btn-plain btn-icon", { "data-do": "menu", "data-vm": key, "aria-label": `Actions for ${vm.name}`, "aria-haspopup": "true", title: "Actions" })) : "",
     ], { "aria-selected": picked && String(picked.has(key)), ...menuOf(site, vm) });
@@ -283,10 +289,13 @@ function performanceOf(title, usage, { span, tables, bytes }) {
   const most = Math.max(0, ...usage.points.map((p) => p[2] / 10));
   const top = [10, 20, 50].find((n) => most <= n) || 100;
   const choice = (id, name) => h("button", { type: "button", class: `btn ${span === id ? "bg-selected" : "btn-plain"}`, "data-do": "span", "data-span": id, "aria-pressed": String(span === id) }, name);
+  // What is taken of the Mac can be more than the VM's own memory.
+  const taken = Math.max(0, ...usage.points.map((p) => p[1] * 2 ** 20));
+  const scale = taken > (bytes || 0) ? Math.ceil(taken / 2 ** 30) * 2 ** 30 : bytes;
   return h("section", { class: "grid grid-cols-1 gap-3", "data-key": "performance" }, h("div", { class: "flex items-center justify-between" }, h("h2", { class: "text-section" }, title), h("div", { class: "flex gap-1" }, choice("hour", "Hour"), choice("day", "Day"))),
     h("div", { class: "grid grid-cols-1 gap-4 md:grid-cols-2" },
       chart({ id: "cpu", title: "CPU", usage, asTable: tables.has("cpu"), value: (p) => p[2] / 10, words: (v) => `${v < 10 && v % 1 ? v.toFixed(1) : Math.round(v)}%`, top }),
-      chart({ id: "memory", title: "Memory", usage, asTable: tables.has("memory"), value: (p) => p[1] * 2 ** 20, words: gb, top: bytes || Math.max(...usage.points.map((p) => p[1] * 2 ** 20)) })));
+      chart({ id: "memory", title: "Memory of the Mac", usage, asTable: tables.has("memory"), value: (p) => p[1] * 2 ** 20, words: gb, top: scale })));
 }
 
 // ---- What was asked
@@ -499,7 +508,7 @@ function vmPage(site, vm, route, settings, over) {
     return [top, wrong && h("div", { class: "p-4", "data-key": "notes" }, notes), h("iframe", { class: "min-h-0 w-full flex-1 bg-canvas", "data-key": `${page} ${key}`, title: vm.name, src, allow: "clipboard-read; clipboard-write" })];
   }
   const bytes = bytesOf(vm.memory);
-  const held = vm.usage ? vm.usage.held_mib * 2 ** 20 : 0;
+  const memory = memoryOf(vm);
   const disks = settings?.disks || [];
   const room = disks.reduce((sum, d) => sum + (d.size || 0), 0);
   const taken = disks.reduce((sum, d) => sum + (d.allocated || 0), 0);
@@ -508,7 +517,7 @@ function vmPage(site, vm, route, settings, over) {
   const open = (to, label, glyph) => h("a", { class: "btn flex-1", href: pageOf(site, vm, to) }, icon(glyph), label);
   return [top, scroll(`vm ${key}`, notes, !vm.problem && h("div", { class: "grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]", "data-key": "summary" },
     h("div", { class: "grid min-w-0 grid-cols-1 gap-4" },
-      h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU", vm.usage?.cpu_permille || 0, 1000, vm.usage ? "of the Mac" : "Not running"), gauge("Memory", held, bytes, vm.usage ? `${gb(held)} of ${sizeOf(vm.memory)}` : "Not running"), gauge("Disks", taken, room, settings ? `${gb(taken)} of ${gb(room)}` : "")),
+      h("section", { class: "panel grid grid-cols-1 gap-6 p-4 sm:grid-cols-3" }, gauge("CPU", vm.usage?.cpu_permille || 0, 1000, vm.usage ? "of the Mac" : "Not running"), h("div", { class: "grid content-start gap-1" }, gauge("Memory", memory.used, memory.known ? memory.whole : 0, vm.usage ? memory.words || "The guest does not say what it uses" : "Not running"), vm.usage && h("p", { class: "hint" }, `Takes ${memory.mac} of the Mac`)), gauge("Disks", taken, room, settings ? `${gb(taken)} of ${gb(room)}` : "")),
       performanceOf("Performance", over.usage, { ...over, bytes }),
       vm.guest && vm.state === "running" && guestOf(site, vm),
       settings && panel("Drives", drivesOf(settings))),

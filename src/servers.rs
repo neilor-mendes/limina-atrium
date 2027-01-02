@@ -261,6 +261,27 @@ struct Connection {
     fingerprint: String,
 }
 
+/// Connect to this Mac's own Atrium, which is not encrypted.
+async fn plain(at: &str) -> Result<Connection> {
+    let (host, port) = at.rsplit_once(':').unwrap_or((at, "80"));
+    ensure!(
+        ["localhost", "127.0.0.1"].contains(&host),
+        "Atrium serves other machines with https only."
+    );
+    let port: u16 = port.parse().with_context(|| format!("{at} has no port"))?;
+    let tcp = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("no Atrium answers at {at}: is it started?"))?;
+    let peer = tcp.peer_addr()?;
+    let (send, connection) = http1::handshake(TokioIo::new(tcp)).await?;
+    tokio::spawn(connection);
+    Ok(Connection {
+        send,
+        peer,
+        fingerprint: String::new(),
+    })
+}
+
 /// Connect to `address`, and go no further unless it has the certificate `expected` names.
 async fn connect(address: &str, expected: Option<&str>) -> Result<Connection> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -582,6 +603,22 @@ pub async fn line(app: &Arc<Shared>, id: &str) -> Result<Line> {
 }
 
 impl Line {
+    /// To the Atrium at an address as a browser shows it. Only this Mac's own is asked over http,
+    /// and another has to show the certificate that is expected of it.
+    pub async fn to(url: &str, expected: Option<&str>, key: &str) -> Result<Self> {
+        let connection = match url.trim().strip_prefix("http://") {
+            Some(rest) => plain(rest.trim_end_matches('/')).await?,
+            None => {
+                let expected = expected.with_context(|| {
+                    format!("{url} is asked only with --fingerprint, which `atrium fingerprint` says there")
+                })?;
+                connect(&address(url)?, Some(expected.trim())).await?
+            }
+        };
+        let key = key.to_string();
+        Ok(Line { connection, key })
+    }
+
     /// After an error it is of no more use.
     pub async fn ask(
         &mut self,
@@ -662,7 +699,7 @@ pub(crate) mod tests {
         pub(crate) app: Arc<Shared>,
         pub(crate) key: String,
         pub(crate) address: String,
-        fingerprint: String,
+        pub(crate) fingerprint: String,
     }
 
     /// An Atrium with one VM, `u`, served as to a network but on the loopback. One named `old` knows

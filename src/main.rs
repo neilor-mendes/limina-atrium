@@ -6,6 +6,7 @@ mod access;
 mod alerts;
 mod backups;
 mod catalogue;
+mod cli;
 mod clone;
 mod console;
 mod control;
@@ -73,6 +74,10 @@ enum Command {
     /// The keys that open the server. A change counts at once, also for one that is running.
     #[command(subcommand)]
     Key(KeyCommand),
+    /// List, start and stop VMs, and more, by asking an Atrium that runs.
+    Vm(cli::VmArgs),
+    /// Ask anything of the API of an Atrium that runs.
+    Api(cli::ApiArgs),
     /// Print the fingerprint of this Mac's certificate, to compare with what a browser shows.
     Fingerprint,
 }
@@ -212,6 +217,8 @@ fn main() -> Result<()> {
                 false => "Atrium is not started at login",
             }
         ),
+        Command::Vm(args) => cli::vm(args)?,
+        Command::Api(args) => cli::api(args)?,
         Command::Fingerprint => println!("{}", identity(&keys)?.fingerprint()),
     }
     Ok(())

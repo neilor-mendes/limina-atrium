@@ -874,7 +874,8 @@ async fn open_screen(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.max_message_size(1 << 10)
+    // Text that is pasted is the longest.
+    ws.max_message_size(2 << 20)
         .on_upgrade(move |ws| screen::serve(ws, app, id, headers))
 }
 

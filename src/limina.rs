@@ -94,7 +94,10 @@ pub enum State {
 /// What a running VM costs the Mac.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
+    /// Memory of the Mac: the guest's, and what it takes to run it. It can be more than the VM's.
     pub held_mib: u64,
+    /// Memory the guest says its programs use, out of the VM's.
+    pub in_use_mib: Option<u64>,
     /// Thousandths of the whole Mac.
     pub cpu_permille: u32,
 }
@@ -433,6 +436,11 @@ impl Told {
                     self.usage.get_or_insert_default().held_mib = held;
                 }
             }
+            "mem-in-use-mib" => {
+                if let Some(usage) = &mut self.usage {
+                    usage.in_use_mib = value.parse().ok();
+                }
+            }
             "cpu-permille" => {
                 self.usage.get_or_insert_default().cpu_permille = value.parse().unwrap_or(0);
             }
@@ -577,6 +585,7 @@ pub(crate) mod tests {
             "address-1 10.0.0.1",
             "address-999999999 10.0.0.1",
             "mem-held-mib 512",
+            "mem-in-use-mib 300",
             "cpu-permille 40",
             "something-new 1",
             "oneword",
@@ -590,12 +599,17 @@ pub(crate) mod tests {
             told.usage,
             Some(Usage {
                 held_mib: 512,
+                in_use_mib: Some(300),
                 cpu_permille: 40
             })
         );
+        // A guest that does not say, or no longer does.
+        told.apply("mem-in-use-mib none");
+        assert_eq!(told.usage.as_ref().unwrap().in_use_mib, None);
         assert_eq!(state(Some(&told), false), State::Stopping);
         let mut idle = Told::default();
         idle.apply("mem-held-mib none");
+        idle.apply("mem-in-use-mib none");
         idle.apply("address none");
         assert_eq!(idle, Told::default());
     }
