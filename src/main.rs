@@ -21,6 +21,7 @@ mod settings;
 mod snapshots;
 mod space;
 mod tasks;
+mod transfer;
 mod tries;
 mod usage;
 
@@ -323,6 +324,7 @@ async fn serve(keys: Keys, create_key: Option<String>, at_login: bool, how: How)
     let shared = server::Shared::new(control, keys, servers, tasks, name.clone());
     shared.at_login.store(login::is_on(port), Ordering::Relaxed);
     backups::keep_making(shared.clone());
+    transfer::clear_left(shared.clone());
     if at_login {
         tokio::spawn(tasks::start_chosen(shared.clone()));
     }

@@ -191,10 +191,10 @@ fn place(folder: &Path, name: &str, id: &str) -> Result<PathBuf> {
 }
 
 /// The Mac does not go to sleep by itself while this is there.
-struct Awake(Option<Child>);
+pub struct Awake(Option<Child>);
 
 impl Awake {
-    fn now() -> Self {
+    pub fn now() -> Self {
         let me = std::process::id().to_string();
         let mut command = Command::new("/usr/bin/caffeinate");
         Self(command.args(["-i", "-w", &me]).spawn().ok())

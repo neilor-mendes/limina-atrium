@@ -21,7 +21,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, Sta
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -39,6 +39,7 @@ use crate::settings::{Change, Settings};
 use crate::snapshots::Snapshot;
 use crate::space;
 use crate::tasks::{self, Tasks};
+use crate::transfer::{self, Transfers};
 use crate::tries::Tries;
 use crate::usage::{Series, Span};
 
@@ -106,6 +107,7 @@ pub struct Shared {
     pub chosen: Chosen,
     pub labels: Labels,
     pub backups: Backups,
+    pub transfers: Transfers,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
@@ -122,6 +124,7 @@ impl Shared {
             chosen: Chosen::at(beside("login.toml")),
             labels: Labels::at(beside("labels.toml")),
             backups: Backups::at(beside("backups.toml")),
+            transfers: Transfers::default(),
             control,
             keys,
             servers,
@@ -286,6 +289,27 @@ pub fn router(app: App, door: Door) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), tasks::record))
         // The last is the first a request meets.
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
+    // These log what they do themselves, and take the pieces of disks.
+    let transfers = Router::new()
+        .route("/api/transfers", post(transfer::begin))
+        .route("/api/transfers/{task}/cancel", post(transfer::cancel))
+        .route("/api/vms/transfer/send", post(transfer::send))
+        .route(
+            "/api/vms/transfer/send/{token}/{file}/{piece}",
+            get(transfer::give),
+        )
+        .route("/api/vms/transfer/send/{token}/end", post(transfer::sent))
+        .route("/api/vms/transfer/receive", post(transfer::receive))
+        .route(
+            "/api/vms/transfer/receive/{token}/{file}/{piece}",
+            put(transfer::put),
+        )
+        .route(
+            "/api/vms/transfer/receive/{token}/end",
+            post(transfer::received),
+        )
+        .layer(DefaultBodyLimit::max(transfer::LARGEST))
+        .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
     Router::new()
         .route(
             "/",
@@ -365,6 +389,7 @@ pub fn router(app: App, door: Door) -> Router {
         )
         .route("/api/session", post(sign_in).delete(sign_out))
         .merge(guarded)
+        .merge(transfers)
         .layer(DefaultBodyLimit::max(4 << 10))
         .layer(middleware::from_fn_with_state(door.clone(), addressed_here))
         .layer(Extension(door))
@@ -904,6 +929,22 @@ mod tests {
             ("POST", "/api/servers/x/vms/new", Role::Administrator),
             ("POST", "/api/servers/x/vms/u/%73tart", Role::Administrator),
             ("POST", "/api/vms/new", Role::Administrator),
+            ("POST", "/api/transfers", Role::Administrator),
+            ("POST", "/api/transfers/1/cancel", Role::Administrator),
+            ("POST", "/api/vms/transfer/send", Role::Administrator),
+            ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),
+            ("POST", "/api/vms/transfer/send/x/end", Role::Administrator),
+            ("POST", "/api/vms/transfer/receive", Role::Administrator),
+            (
+                "PUT",
+                "/api/vms/transfer/receive/x/0/0",
+                Role::Administrator,
+            ),
+            (
+                "POST",
+                "/api/vms/transfer/receive/x/end",
+                Role::Administrator,
+            ),
             ("POST", "/api/vms/no/agree", Role::Administrator),
             ("GET", "/api/vms/u/snapshots", Role::Viewer),
             ("GET", "/api/vms/u/login", Role::Viewer),

@@ -112,9 +112,6 @@ pub struct Clone {
     /// Whether it has the same CD-ROMs.
     #[serde(default)]
     cdroms: bool,
-    /// The server it goes to, by its id here. `None` is the one the VM is on, and is all there is
-    /// yet.
-    to: Option<String>,
 }
 
 /// How a clone is going: under way, until it has an id or an error.
@@ -219,7 +216,7 @@ impl Control {
         self.asked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn library(&self) -> PathBuf {
+    pub fn library(&self) -> PathBuf {
         self.library.clone().unwrap_or_else(limina::library_dir)
     }
 
@@ -431,46 +428,12 @@ impl Control {
     /// Make another VM like this one, with a copy of its disks. It answers once that is over, or is
     /// taking long and goes on by itself: see [`Control::cloning`].
     pub fn clone_vm(&self, id: &str, asked: Clone) -> Result<Cloning, Refusal> {
-        if asked.to.is_some() {
-            return Err(Refusal::Conflict(
-                "Cloning to another server is not possible yet.".into(),
-            ));
-        }
         let name = asked.name.trim().to_string();
-        ensure_name(&name)?;
         let alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
-        let vm = self.find(id)?;
-        self.ensure_not_cloned(&vm)?;
-        let to = self.library().join(format!("{name}.liminavm"));
-        if to.exists() {
-            return Err(Refusal::Conflict(format!(
-                "There is already a VM in a folder named {name}."
-            )));
-        }
+        let to = self.place_for_new(&name)?;
         // Held until the copy is made, so the disks do not change under it.
-        let Some(stopped) = settings::hold_stopped(&vm.path)? else {
-            return Err(Refusal::Conflict(format!(
-                "{} is running. Stop it before cloning it.",
-                vm.name
-            )));
-        };
-        if limina::has_session(&vm.path) {
-            return Err(Refusal::Conflict(format!(
-                "{} is suspended, and its disks are as its session left them. Resume it and shut \
-                 it down first.",
-                vm.name
-            )));
-        }
-        let approvals = match &self.library {
-            Some(library) => library.join(".approvals.toml"),
-            None => limina::approvals(),
-        };
-        let Some(agreed) = clone::Agreed::for_vm(&approvals, id)? else {
-            return Err(Refusal::Conflict(format!(
-                "Nobody agreed yet to what {} reaches on its Mac. Start it once first.",
-                vm.name
-            )));
-        };
+        let (vm, stopped) = self.hold_to_copy(id)?;
+        let agreed = self.agreed(&vm)?;
         let plan = clone::plan(&vm.path, asked.cdroms, agreed)?;
         // With any port it could be given the original's, which then does not start.
         let ssh_port = match settings::pinned_port(&vm.path) {
@@ -482,12 +445,7 @@ impl Control {
             .prefix(".clone-")
             .tempdir_in(self.library())
             .context("making the clone's folder")?;
-        let mut command = Command::new(&self.limina);
-        command.arg("create").arg("--dir").arg(making.path());
-        command.args(["--no-window", "--", &name]);
-        let output = tempfile::tempfile().context("a file for the command's output")?;
-        run_until(command, output, START_WAIT, || false)?;
-        let empty = making.path().join(format!("{name}.liminavm"));
+        let empty = self.make_empty(making.path(), &name)?;
         let cloning = Cloning {
             name,
             id: None,
@@ -518,6 +476,80 @@ impl Control {
             Some(why) => Err(Refusal::Failed(anyhow::Error::msg(why))),
             None => Ok(now),
         }
+    }
+
+    /// Where a new VM of that name goes.
+    pub fn place_for_new(&self, name: &str) -> Result<PathBuf, Refusal> {
+        ensure_name(name)?;
+        let to = self.library().join(format!("{name}.liminavm"));
+        match to.exists() {
+            false => Ok(to),
+            true => Err(Refusal::Conflict(format!(
+                "There is already a VM in a folder named {name}."
+            ))),
+        }
+    }
+
+    /// A VM whose disks can be copied, and what keeps it stopped.
+    pub fn hold_to_copy(&self, id: &str) -> Result<(Vm, File), Refusal> {
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let Some(stopped) = settings::hold_stopped(&vm.path)? else {
+            return Err(Refusal::Conflict(format!(
+                "{} is running. Stop it before cloning it.",
+                vm.name
+            )));
+        };
+        if limina::has_session(&vm.path) {
+            return Err(Refusal::Conflict(format!(
+                "{} is suspended, and its disks are as its session left them. Resume it and shut \
+                 it down first.",
+                vm.name
+            )));
+        }
+        Ok((vm, stopped))
+    }
+
+    /// What was agreed that a VM reaches on this Mac.
+    pub fn agreed(&self, vm: &Vm) -> Result<clone::Agreed, Refusal> {
+        let approvals = match &self.library {
+            Some(library) => library.join(".approvals.toml"),
+            None => limina::approvals(),
+        };
+        let id = vm.id.as_deref().unwrap_or_default();
+        clone::Agreed::for_vm(&approvals, id)?.ok_or_else(|| {
+            Refusal::Conflict(format!(
+                "Nobody agreed yet to what {} reaches on its Mac. Start it once first.",
+                vm.name
+            ))
+        })
+    }
+
+    /// Have limina make a VM with no disks in `dir`, and answer where.
+    pub fn make_empty(&self, dir: &Path, name: &str) -> Result<PathBuf> {
+        let mut command = Command::new(&self.limina);
+        command.arg("create").arg("--dir").arg(dir);
+        command.args(["--no-window", "--", name]);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, START_WAIT, || false)?;
+        Ok(dir.join(format!("{name}.liminavm")))
+    }
+
+    /// The SSH port a VM from another Mac is to have: the one it is pinned to there, or the next that
+    /// is free here.
+    pub fn port_like(&self, port: u16) -> Result<u16> {
+        Ok(match port {
+            0 => 0,
+            port => free_port(port - 1, &self.list()?),
+        })
+    }
+
+    /// Put a VM made elsewhere on this volume in the library, and answer its id.
+    pub fn adopt(&self, bundle: &Path, name: &str) -> Result<String, Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let to = self.place_for_new(name)?;
+        std::fs::rename(bundle, &to).context("putting it in the library")?;
+        Ok(limina::read(&to).id.unwrap_or_default())
     }
 
     /// How the last clone of a VM is going, or went.
@@ -1242,7 +1274,6 @@ if ($verb eq 'create') {
         std::fs::write(vm.join("run/snapshot.bin"), "").unwrap();
         refused(clone(r#"{"name":"two"}"#), "is suspended");
         std::fs::remove_file(vm.join("run/snapshot.bin")).unwrap();
-        refused(clone(r#"{"name":"two","to":"mini"}"#), "not possible yet");
         refused(clone(r#"{"name":"vm"}"#), "already a VM");
         assert!(clone(r#"{"name":"../two"}"#).is_err());
 

@@ -189,7 +189,7 @@ fn bring(files: &[PathBuf], from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn shares_blocks(at: &Path) -> bool {
+pub fn shares_blocks(at: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(at.as_os_str().as_bytes()) else {
         return false;

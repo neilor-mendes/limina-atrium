@@ -492,7 +492,7 @@ impl Definition {
         self.networks.get(first..).unwrap_or_default()
     }
 
-    fn ssh_port(&self) -> u16 {
+    pub fn ssh_port(&self) -> u16 {
         let kept = self.network_off.as_ref().or(self.networks.first());
         kept.map_or(0, |n| n.ssh_port)
     }
@@ -656,7 +656,7 @@ pub fn definition(bundle: &Path) -> Result<(String, Definition)> {
     Ok((text, def))
 }
 
-fn parse(text: &str) -> Result<Definition> {
+pub fn parse(text: &str) -> Result<Definition> {
     let def: Definition = toml::from_str(text).context("vm.toml does not parse")?;
     ensure!(
         def.config_version == VERSION,

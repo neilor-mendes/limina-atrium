@@ -648,6 +648,7 @@ const DO = {
   "go-back": goBack,
   "drop-shot": dropShot,
   "forget-images": forgetImages,
+  "stop-copying": (at) => call("POST", `/api/transfers/${at.dataset.task}/cancel`).catch(() => {}).then(lookTasks),
   older: () => lookLog(true),
   plan: openPlanning,
   "back-up": backUpNow,
@@ -855,18 +856,34 @@ async function openCloning(site, vm) {
   let name = begun;
   for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
   $("clone-name").value = name;
-  // The others are where it is to go once Atrium can send a VM there.
   $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {
-    const one = new Option(s === site ? s.name : `${s.name} (not possible yet)`, s.id);
-    one.disabled = s !== site;
+    const not = s === site ? "" : !s.ready || s.offline ? "offline" : may(s.role, "administrator") ? "" : "not an administrator there";
+    const one = new Option(not ? `${s.name} (${not})` : s.name, s.id);
+    one.disabled = Boolean(not);
     return one;
   }));
   $("clone-with-cdroms").hidden = true;
+  drawCloning();
   $("cloning").showModal();
   $("clone-name").select();
   const settings = await call("GET", site.path(vm.id, "settings")).catch(() => null);
   if (cloned === mine) $("clone-with-cdroms").hidden = !settings?.cdroms.length;
 }
+// What is said of a clone depends on where it goes, and whether the VM stays.
+function drawCloning() {
+  const [site, vm] = cloned;
+  const away = $("clone-server").value !== site.id;
+  const moving = away && !vm.template && $("clone-move").checked;
+  $("clone-to-move").hidden = !away || Boolean(vm.template);
+  $("clone-note").textContent = moving ? "All its disks are copied there, and then the VM here goes to the Trash, with its snapshots. It keeps its network address. Its backups stay where they are."
+    : away ? "All its disks are copied there, and it gets a network address of its own. Snapshots and passkeys stay with the original."
+      : "The clone has a copy of every disk the VM writes to, and a network address of its own. Passkeys stay with the original.";
+  $("clone-away").hidden = !away;
+  $("clone-same").hidden = moving;
+  $("clone-hint-cdroms").textContent = away ? "Their files are copied too." : "You are asked to agree to them when the clone first starts.";
+  $("cloning-go").textContent = moving ? "Move" : vm.template ? "Make VM" : away ? "Copy" : "Clone";
+}
+$("clone-server").onchange = $("clone-move").onchange = drawCloning;
 $("cloning-cancel").onclick = () => $("cloning").close();
 $("cloning").addEventListener("close", () => (cloned = null));
 
@@ -877,8 +894,18 @@ $("cloning-form").onsubmit = async (event) => {
   $("cloning-error").textContent = "";
   $("cloning-go").disabled = true;
   setTimeout(lookTasks, 150);
+  const [name, cdroms, to] = [$("clone-name").value, $("clone-cdroms").checked, $("clone-server").value];
   try {
-    const made = await call("POST", site.path(vm.id, "clone"), { name: $("clone-name").value, cdroms: $("clone-cdroms").checked });
+    if (to !== site.id) {
+      const known = (id) => siteOf(id).server?.id ?? null;
+      await call("POST", "/api/transfers", { from: known(site.id), vm: vm.id, to: known(to), name, cdroms, move: !vm.template && $("clone-move").checked });
+      // How it goes is said there, for as long as it takes.
+      tasksOpen = true;
+      lookTasks();
+      if (cloned === mine) $("cloning").close();
+      return;
+    }
+    const made = await call("POST", site.path(vm.id, "clone"), { name, cdroms });
     lookTasks();
     await site.refresh();
     if (cloned !== mine) return;

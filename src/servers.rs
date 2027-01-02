@@ -341,7 +341,7 @@ fn bad_gateway(name: &str, why: impl std::fmt::Display) -> Failure {
 }
 
 /// Said instead of passing a 401 on, which would tell the browser that it is signed out here.
-const KEY_REFUSED: &str =
+pub const KEY_REFUSED: &str =
     "its key is not accepted there any more. Remove it here and add it again with a new key.";
 
 /// An Atrium from before roles would let a viewer type.
@@ -548,6 +548,35 @@ pub async fn pass(
     }
 }
 
+/// A connection to another server, to ask it more than once.
+pub struct Line {
+    connection: Connection,
+    key: String,
+}
+
+pub async fn line(app: &Arc<Shared>, id: &str) -> Result<Line> {
+    let server = app.servers.get(id)?.context("there is no such server")?;
+    let (reading, of) = (app.clone(), server.id.clone());
+    let key = tokio::task::spawn_blocking(move || reading.servers.key(&of)).await??;
+    let connection = connect(&server.address, Some(&server.fingerprint)).await?;
+    Ok(Line { connection, key })
+}
+
+impl Line {
+    /// After an error it is of no more use.
+    pub async fn ask(
+        &mut self,
+        method: Method,
+        path: &str,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Result<(StatusCode, Bytes)> {
+        let asking = self.connection.ask(method, path, &self.key, headers, body);
+        let answer = asking.await?;
+        Ok((answer.status(), collect(answer.into_body()).await?))
+    }
+}
+
 /// The VMs of another server, as it tells them.
 pub async fn vms(app: &Arc<Shared>, id: &str) -> Result<Vec<serde_json::Value>> {
     let mut listing = get(app, id, "/api/vms").await?;
@@ -556,14 +585,10 @@ pub async fn vms(app: &Arc<Shared>, id: &str) -> Result<Vec<serde_json::Value>> 
 
 /// What another server answers for `path`.
 pub async fn get(app: &Arc<Shared>, id: &str, path: &str) -> Result<serde_json::Value> {
-    let server = app.servers.get(id)?.context("there is no such server")?;
-    let reading = app.clone();
-    let key = tokio::task::spawn_blocking(move || reading.servers.key(&server.id)).await??;
-    let mut there = connect(&server.address, Some(&server.fingerprint)).await?;
-    let (method, none) = (Method::GET, HeaderMap::new());
-    let answer = there.ask(method, path, &key, none, Bytes::new()).await?;
-    ensure!(answer.status().is_success(), "{}", answer.status());
-    let body = collect(answer.into_body()).await?;
+    let mut there = line(app, id).await?;
+    let asking = there.ask(Method::GET, path, HeaderMap::new(), Bytes::new());
+    let (status, body) = asking.await?;
+    ensure!(status.is_success(), "{status}");
     Ok(serde_json::from_slice(&body)?)
 }
 
@@ -601,7 +626,7 @@ async fn join(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::console::tests::{Supervisor, soon, until};
     use crate::control::tests::fake;
@@ -613,17 +638,17 @@ mod tests {
     use std::sync::atomic::Ordering;
     use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
-    struct Atrium {
-        dir: tempfile::TempDir,
-        app: Arc<Shared>,
-        key: String,
-        address: String,
+    pub(crate) struct Atrium {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) app: Arc<Shared>,
+        pub(crate) key: String,
+        pub(crate) address: String,
         fingerprint: String,
     }
 
     /// An Atrium with one VM, `u`, served as to a network but on the loopback. One named `old` knows
-    /// nothing of roles.
-    async fn atrium(name: &str, https: bool) -> Atrium {
+    /// nothing of roles, and the connections to one named `shaky` break after a while.
+    pub(crate) async fn atrium(name: &str, https: bool) -> Atrium {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "vm", "u");
         let keys = Keys::at(dir.path().join("keys.toml"));
@@ -633,7 +658,10 @@ mod tests {
         let app = Shared::new(fake(dir.path()), keys, servers, tasks, name.into());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let at = listener.local_addr().unwrap();
+        let mut at = listener.local_addr().unwrap();
+        if name == "shaky" {
+            at = shaky(at).await;
+        }
         let identity = Identity::at(&dir.path().join("identity.pem"), name).unwrap();
         if https {
             let config = identity.server_config().unwrap();
@@ -666,8 +694,30 @@ mod tests {
         }
     }
 
+    /// Pass on what comes, 300 KB of it a connection.
+    async fn shaky(to: SocketAddr) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (near, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let far = TcpStream::connect(to).await.unwrap();
+                    let (from_near, mut to_near) = near.into_split();
+                    let (mut from_far, mut to_far) = far.into_split();
+                    let mut some = tokio::io::AsyncReadExt::take(from_near, 300 << 10);
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut some, &mut to_far) => {}
+                        _ = tokio::io::copy(&mut from_far, &mut to_near) => {}
+                    }
+                });
+            }
+        });
+        at
+    }
+
     impl Atrium {
-        async fn ask(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        pub(crate) async fn ask(&self, method: &str, path: &str, body: &str) -> (u16, String) {
             let stream = TcpStream::connect(&self.address).await.unwrap();
             let (mut send, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
             tokio::spawn(connection);
@@ -685,7 +735,7 @@ mod tests {
             (status, String::from_utf8(body.to_vec()).unwrap())
         }
 
-        async fn add(&self, other: &Atrium, key: &str) -> (u16, String) {
+        pub(crate) async fn add(&self, other: &Atrium, key: &str) -> (u16, String) {
             let (address, fingerprint) = (&other.address, &other.fingerprint);
             let body = serde_json::json!({
                 "address": address, "fingerprint": fingerprint, "key": key

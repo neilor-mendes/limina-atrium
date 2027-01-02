@@ -396,14 +396,46 @@ impl Tasks {
         self.end(task, error.as_deref());
     }
 
-    fn say(&self, id: i64, doing: &str) {
+    /// Begin one that goes on after its request was answered. `server` is the one its VM is on, by
+    /// id and name.
+    pub fn begin_long(
+        &self,
+        (who, from): (&str, IpAddr),
+        what: &'static str,
+        server: Option<(&str, &str)>,
+        vm: &str,
+        name: &str,
+    ) -> i64 {
+        let job = Job {
+            what,
+            server: server.map(|(id, _)| id.into()),
+            vm: Some(vm.into()),
+            name: name.into(),
+        };
+        let id = self.begin(who, &job, server.map(|(_, name)| name));
+        self.came(id, from, "");
+        id
+    }
+
+    /// Log what another Atrium had done here.
+    pub fn noted(&self, who: &str, from: IpAddr, what: &'static str, name: &str) {
+        let job = Job {
+            what,
+            server: None,
+            vm: None,
+            name: name.into(),
+        };
+        self.log(who, from, &job, None);
+    }
+
+    pub fn say(&self, id: i64, doing: &str) {
         let before = held(&self.doing).insert(id, doing.to_string());
         if before.as_deref() != Some(doing) {
             *held(&self.revision) += 1;
         }
     }
 
-    fn end(&self, id: i64, error: Option<&str>) {
+    pub fn end(&self, id: i64, error: Option<&str>) {
         held(&self.doing).remove(&id);
         self.write(|db| {
             db.execute(
@@ -495,6 +527,10 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
     };
     let (what, vm) = match *rest {
         [] if method == Method::DELETE => ("Remove server", None),
+        // Only for one that was refused: `transfer` says itself what it does.
+        ["transfers"] if method == Method::POST => ("Copy to server", None),
+        ["vms", "transfer", "send"] => ("Send VM", None),
+        ["vms", "transfer", "receive"] => ("Receive VM", None),
         ["keys"] if method == Method::POST => ("Create key", None),
         ["keys", "role"] if method == Method::POST => ("Change key role", None),
         ["keys", "revoke"] if method == Method::POST => ("Revoke key", None),

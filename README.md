@@ -123,6 +123,9 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/new/{making}` | how that is going: `doing`, and then the VM's `id` or the `error` |
 | `POST /api/vms/{id}/clone` | body `{"name": "two", "cdroms": false}` makes another like it; answers once it is made, with its `id`, or after 5 s without one |
 | `GET /api/vms/{id}/clone` | how its last clone is going: made once there is an `id`, failed if there is an `error` |
+| `POST /api/transfers` | body `{"from": null, "vm": "…", "to": "…", "name": "two", "cdroms": false, "move": false}` copies or moves a VM from one server to another, each by its id here or `null` for this one; answers 202 and the `task` |
+| `POST /api/transfers/{task}/cancel` | give that up |
+| `/api/vms/transfer/…` | what one Atrium asks of another to do that: see `src/transfer.rs` |
 | `POST /api/vms/{id}/delete` | move a stopped VM to the Trash |
 | `POST /api/vms/{id}/start` | start or resume; answers once it is up |
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
@@ -231,8 +234,20 @@ with a pinned SSH port gives its clone the next free one, and passkeys are not c
 since an encrypted guest may not start without it: reset it in Hardware if it need not be. limina
 lets a clone start as it does any VM made on the Mac, so one nobody has agreed to start there is not
 cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
-read-only disks, it uses where it is, and limina asks on the Mac before its first start with that. A
-clone on another server is not possible yet; the `to` of the request is for it.
+read-only disks, it uses where it is, and limina asks on the Mac before its first start with that.
+
+With another **Server** chosen there, the VM is copied to that Mac, or moved: then the original goes
+to the Trash once the other is in the library there. The key of this Atrium for that server has to be
+an administrator's. All its files are copied, also those it only reads, as nothing of the one Mac is
+on the other; so each file outside its folder has to have been agreed to. Shared folders are left
+out, and snapshots and backups stay. A moved VM keeps its MAC address, and limina gives it a new id.
+It has to be stopped. Where the library is on APFS, a VM that is copied can start again as soon as
+the copying has begun.
+
+The Atrium whose page is used carries the VM from the one server to the other, and has to run until
+that is over. It sends 2 MiB at a time, over the same pinned TLS connection as everything else, and
+leaves holes out. When a connection breaks it goes on from there, for up to 10 minutes. After that,
+or with **Cancel** in Recent tasks, what was copied is deleted and the original stays as it is.
 
 ## Folders, tags and templates
 
@@ -413,6 +428,7 @@ not reach the guest.
 - `src/tasks.rs`: what was asked and what came of it, in SQLite, which is built into Atrium.
 - `src/backups.rs`: backups, and making those that are due. What is in one is `src/snapshots.rs`'s.
 - `src/labels.rs`: folders, tags and templates.
+- `src/transfer.rs`: copies or moves a VM from one Mac to another.
 - `src/space.rs`: what takes the disk space.
 - `src/usage.rs`: adds up what limina recorded of its VMs' use.
 - `src/servers.rs`: the other servers, and passing requests on to them.
