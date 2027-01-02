@@ -366,6 +366,8 @@ pub(crate) mod tests {
     pub(crate) struct Supervisor {
         pid: i32,
         pub(crate) lever: Arc<AtomicBool>,
+        /// The guest's screen is off, until there is input.
+        pub(crate) dark: Arc<AtomicBool>,
         lock: Option<std::fs::File>,
     }
 
@@ -376,6 +378,7 @@ pub(crate) mod tests {
             let own = i32::try_from(std::process::id()).unwrap();
             let pid = own * 1000 + 100_000_000 + NEXT.fetch_add(1, Ordering::SeqCst);
             let lever = Arc::new(AtomicBool::new(false));
+            let dark = Arc::new(AtomicBool::new(false));
             for debug in [false, true] {
                 let path = if debug {
                     limina::debug_socket(pid)
@@ -383,11 +386,11 @@ pub(crate) mod tests {
                     limina::socket(pid)
                 };
                 let listener = UnixListener::bind(path).unwrap();
-                let lever = lever.clone();
+                let (lever, dark) = (lever.clone(), dark.clone());
                 std::thread::spawn(move || {
                     for s in listener.incoming() {
-                        let lever = lever.clone();
-                        std::thread::spawn(move || answer(s.unwrap(), &lever));
+                        let (lever, dark) = (lever.clone(), dark.clone());
+                        std::thread::spawn(move || answer(s.unwrap(), &lever, &dark));
                     }
                 });
             }
@@ -397,6 +400,7 @@ pub(crate) mod tests {
             Self {
                 pid,
                 lever,
+                dark,
                 lock: Some(lock),
             }
         }
@@ -409,7 +413,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn answer(mut s: std::os::unix::net::UnixStream, lever: &AtomicBool) {
+    fn answer(mut s: std::os::unix::net::UnixStream, lever: &AtomicBool, dark: &AtomicBool) {
         let mut line = String::new();
         BufReader::new(s.try_clone().unwrap())
             .read_line(&mut line)
@@ -452,6 +456,10 @@ pub(crate) mod tests {
                     let _ = s.write_all(&bytes);
                 };
                 s.write_all(b"ok\n").unwrap();
+                while dark.load(Ordering::SeqCst) {
+                    frame(&mut s, b'n', "nothing on its main display");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 frame(&mut s, b'k', "FRAME");
                 for asked in BufReader::new(s.try_clone().unwrap()).lines() {
                     match asked.unwrap_or_default().as_str() {
@@ -460,6 +468,18 @@ pub(crate) mod tests {
                         asked => frame(&mut s, b'd', &format!("[{asked}]")),
                     }
                 }
+            }
+            capture if capture.starts_with("capture still") => {
+                s.write_all(b"err the guest has not flipped a frame\n")
+                    .unwrap();
+            }
+            input if input.starts_with("input ") => {
+                let on = lever.load(Ordering::SeqCst);
+                if on {
+                    dark.store(false, Ordering::SeqCst);
+                }
+                let said: &[u8] = if on { b"ok\n" } else { b"err off\n" };
+                let _ = s.write_all(&said.repeat(2));
             }
             // A connection for input that has none yet.
             "" => {}

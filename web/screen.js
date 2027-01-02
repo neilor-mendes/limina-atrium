@@ -163,14 +163,15 @@ function say(status) {
   glass.hidden = !status.live;
   $("off").hidden = status.live;
   if (!status.live) {
-    $("off-title").textContent = status.note ? "There is nothing to show" : "This VM is not running";
-    $("off-text").textContent = status.note || "Its screen appears here when it starts.";
+    $("off-title").textContent = status.dark ? "The VM's screen is off" : status.note ? "There is nothing to show" : "This VM is not running";
+    $("off-text").textContent = status.dark ? "The VM is running. Desktops turn the screen off after some minutes without use, and it is off while a VM starts." : status.note || "Its screen appears here when it starts.";
   }
+  $("wake").hidden = !status.dark || Boolean(status.watch_only);
   const turned = live !== status.live;
   live = status.live;
   document.body.classList.toggle("live", live);
   if (turned) look();
-  const now = !status.live ? "Not running" : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
+  const now = !status.live ? (status.dark ? "Running, with its screen off" : status.up ? "Running" : "Not running") : status.control ? "Live. Your keyboard and mouse go to the VM while its screen is selected." : "Live, watching only.";
   $("status").textContent = status.note && status.live ? `${now} ${status.note}` : now;
   $("control").disabled = !status.live;
   $("control").hidden = Boolean(status.watch_only);
@@ -288,6 +289,8 @@ function connect() {
     setTimeout(connect, RETRY_MS);
   };
 }
+
+$("wake").onclick = () => send("wake");
 
 const ABOUT = "What you type, click and paste here goes to the guest, also while someone uses it at the Mac, and text that is copied in the guest goes to your clipboard. While this is on, other programs you run on the Mac can do the same. It is turned off when you close this page.";
 $("control").onclick = async () => {

@@ -522,6 +522,10 @@ VM without one.
 Escape while you only watch, ends it. While the VM has your keyboard and mouse the buttons stay out
 of its way: move the pointer to the top edge of the page for them.
 
+Desktops turn the screen off after some minutes without use. The page then says so, and **Wake
+Screen** moves the guest's pointer a little to have it on again; the guest may ask for its password.
+It takes an operator's key.
+
 limina sends the screen as H.264 video from the Mac's own encoder, and once nothing moves, the last
 frame exact. No more than three frames are on their way at once: a slow connection gets fewer of
 them, and of a lower quality, but not late ones. Four can watch a VM at once. Measured with a Debian

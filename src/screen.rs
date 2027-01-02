@@ -33,7 +33,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::console::{Gone, Typing, allow, find, may_use, pause, send};
+use crate::console::{Gone, Typing, allow, find, may_use, send, signed_in};
 use crate::limina::{self, Vm};
 use crate::server::Shared;
 
@@ -57,6 +57,10 @@ struct Status {
     watch_only: bool,
     /// Text goes to and from the guest's clipboard.
     clipboard: bool,
+    /// The VM runs, whether or not there is something to see of it.
+    up: bool,
+    /// It has a screen, and its guest shows nothing on it: desktops turn it off when they are idle.
+    dark: bool,
     note: Option<String>,
 }
 
@@ -73,6 +77,8 @@ enum Asked {
     Video,
     /// It lost its place in it, and needs a frame to begin with.
     Restart,
+    /// Have the guest turn its screen on again.
+    Wake,
     /// The last picture is drawn.
     Drawn,
     /// What the guest's next paste is to be.
@@ -100,7 +106,12 @@ impl Asked {
     fn verb(&self) -> Option<String> {
         let way = |down: &bool| if *down { "down" } else { "up" };
         Some(match self {
-            Asked::Video | Asked::Restart | Asked::Drawn | Asked::Paste(_) | Asked::Control(_) => {
+            Asked::Video
+            | Asked::Restart
+            | Asked::Wake
+            | Asked::Drawn
+            | Asked::Paste(_)
+            | Asked::Control(_) => {
                 return None;
             }
             Asked::At(x, y) => {
@@ -150,6 +161,53 @@ impl Hands {
             line,
             _lever: lever,
         })
+    }
+}
+
+/// What limina says of a screen on which there is nothing now.
+fn is_dark(why: &str) -> bool {
+    why.contains("has not flipped a frame") || why.contains("on glass yet")
+}
+
+/// Move the guest's pointer there and back, as someone at it would to have the screen come on.
+async fn wake(app: &Arc<Shared>, pid: i32) -> Result<()> {
+    let mut hands = Hands::take(app, pid).await?;
+    hands
+        .line
+        .write_all(b"input rel 1 0\ninput rel -1 0\n")
+        .await?;
+    // Both are answered once they are done, and not before is the lever let go of.
+    let mut answers = BufReader::new(&mut hands.line);
+    for _ in 0..2 {
+        let mut said = String::new();
+        timeout(STALL, answers.read_line(&mut said)).await??;
+        anyhow::ensure!(said == "ok\n", "{}", said.trim());
+    }
+    Ok(())
+}
+
+/// Wait before the next look at a VM with nothing to show, and answer whether it is to be woken.
+async fn rest(
+    ws: &mut WebSocket,
+    app: &Shared,
+    headers: &HeaderMap,
+    plays: &mut bool,
+) -> Result<bool, Gone> {
+    let over = tokio::time::sleep(LOOK);
+    tokio::pin!(over);
+    loop {
+        tokio::select! {
+            () = &mut over => return signed_in(app, headers).map(|()| false),
+            asked = ws.recv() => match asked {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Gone),
+                Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
+                    Ok(Asked::Video) => *plays = true,
+                    Ok(Asked::Wake) => return Ok(true),
+                    _ => {}
+                },
+                Some(Ok(_)) => {}
+            },
+        }
     }
 }
 
@@ -243,16 +301,22 @@ async fn run(
     let mut last = None;
     let mut plays = false;
     loop {
+        let mut pid = None;
         let (name, mut note) = match find(app, id).await {
             Ok(vm) => match vm.pid {
-                Some(pid) => {
-                    let why = watch(ws, app, headers, pid, &vm, dir.path(), &mut plays).await?;
+                Some(at) => {
+                    let why = watch(ws, app, headers, at, &vm, dir.path(), &mut plays).await?;
+                    pid = up(app, &vm, at).await.then_some(at);
                     (vm.name, Some(why))
                 }
                 None => (vm.name, None),
             },
             Err(why) => (String::new(), Some(why)),
         };
+        let dark = pid.is_some() && note.as_deref().is_some_and(is_dark);
+        if dark {
+            note = None;
+        }
         if let Some(n) = note.as_mut().filter(|n| n.contains("no window")) {
             *n = "This VM runs without a window or a screen. Screen, under Display in its Hardware, gives it one from its next start, if the Limina there knows how.".into();
         }
@@ -262,13 +326,22 @@ async fn run(
             control: false,
             watch_only: !may_use(app, headers)?,
             clipboard: false,
+            up: pid.is_some(),
+            dark,
             note,
         };
-        if last.as_ref() != Some(&status) {
+        // A watch in between may have said something else.
+        if pid.is_some() || last.as_ref() != Some(&status) {
             say(ws, &status).await?;
             last = Some(status);
         }
-        pause(ws, app, headers).await?;
+        if rest(ws, app, headers, &mut plays).await?
+            && let Some(pid) = pid.filter(|_| dark)
+            && may_use(app, headers)?
+        {
+            // One that failed can be asked for again.
+            let _ = wake(app, pid).await;
+        }
     }
 }
 
@@ -295,6 +368,8 @@ async fn watch(
         control: false,
         watch_only: !may_use(app, headers)?,
         clipboard: false,
+        up: true,
+        dark: false,
         note: None,
     };
     let mut hands: Option<Hands> = None;
@@ -310,6 +385,10 @@ async fn watch(
     let mut shot = video.is_none().then(|| take(seen.clone(), Duration::ZERO));
     // A picture of ours is not drawn yet, which the stream is not to hear of.
     let mut owed = false;
+    // A stream says that there is nothing to see only after a while.
+    let asleep = tokio::time::sleep(2 * LOOK);
+    tokio::pin!(asleep);
+    let mut told = false;
     let mut signed = tokio::time::interval(LOOK);
     let mut answers = [0u8; 1024];
     loop {
@@ -324,6 +403,8 @@ async fn watch(
                     Ok(Some(picture)) => {
                         if !started {
                             started = true;
+                            status.live = true;
+                            status.dark = false;
                             say(ws, &status).await?;
                         }
                         active = Instant::now();
@@ -349,16 +430,19 @@ async fn watch(
                         let text = serde_json::to_string(&Copied { copied }).map_err(|_| Gone)?;
                         send(ws, Message::Text(text.into())).await?;
                     },
-                    Some((b'n', why)) => {
+                    Some((b'n', _)) => {
                         started = false;
+                        told = true;
                         status.live = false;
-                        status.note = Some(String::from_utf8_lossy(&why).into_owned());
+                        status.dark = true;
+                        status.note = None;
                         say(ws, &status).await?;
                     }
                     Some((kind, mut bytes)) => {
                         if !started {
                             started = true;
                             status.live = true;
+                            status.dark = false;
                             status.note = None;
                             say(ws, &status).await?;
                         }
@@ -376,6 +460,12 @@ async fn watch(
                     }
                 }
             },
+            () = &mut asleep, if video.is_some() && !started && !told => {
+                told = true;
+                status.live = false;
+                status.dark = true;
+                say(ws, &status).await?;
+            },
             asked = ws.recv() => {
                 let text = match asked {
                     Some(Ok(Message::Text(text))) => text,
@@ -390,6 +480,9 @@ async fn watch(
                         if video.is_some() && let Some(s) = shot.take() {
                             s.abort();
                         }
+                    },
+                    Asked::Wake => if status.dark && may_use(app, headers)? {
+                        let _ = wake(app, pid).await;
                     },
                     Asked::Drawn if owed => {
                         owed = false;
@@ -519,6 +612,31 @@ mod tests {
         .await;
         let end = async { while let Some(Ok(_)) = ws.next().await {} };
         drop(timeout(Duration::from_millis(1), end).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_screen_that_is_off_is_said_to_be_and_can_be_woken() {
+        let site = site().await;
+        let vm = Supervisor::start(&site.bundle());
+        vm.dark.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut ws = site.open("screen", &[site.bearer()]).await.unwrap();
+        until(&mut ws, "dark", |_, s| {
+            s["live"] == false && s["up"] == true && s["dark"] == true
+        })
+        .await;
+        // Said while there is nothing to play.
+        for ask in [r#""video""#, r#""wake""#] {
+            ws.send(tungstenite::Message::text(ask)).await.unwrap();
+        }
+        until(&mut ws, "it is video that comes", |b, s| {
+            b == "kFRAME" && s["live"] == true && s["dark"] == false
+        })
+        .await;
+        assert!(!vm.dark.load(std::sync::atomic::Ordering::SeqCst));
+        crate::console::tests::soon("the lever is off again", || {
+            !vm.lever.load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
     }
 
     #[tokio::test]
