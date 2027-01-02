@@ -42,7 +42,7 @@ Each key has a role:
 | administrator | also makes, changes and deletes VMs, agrees to what one reaches on its Mac, and manages servers and keys |
 
 One made in a terminal is an administrator's unless told otherwise, as are those from before there
-were roles. An administrator also manages them in the page, under **Keys**, where the last
+were roles. An administrator also manages them in the page, under **Keys** in the menu at their name, where the last
 administrator's key cannot be taken away. Give people the least that does: a console can show what
 the guest prints, and an operator who types in one may have a root shell there.
 

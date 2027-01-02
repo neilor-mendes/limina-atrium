@@ -621,7 +621,7 @@ function draw() {
   for (const key of picked) if (!there.has(key)) picked.delete(key);
   $("new-vm").hidden = !sites.some((site) => may(site.role, "administrator"));
   $("add-server").hidden = $("keys").hidden = !may(me.role, "administrator");
-  $("who").textContent = `${me.name} · ${roleName(me.role)}`;
+  $("who").textContent = $("account-who").textContent = `${me.name} · ${roleName(me.role)}`;
   patch($("tree"), tree(sites, route, find, shut));
   const [title, inside] = page();
   document.title = title;
@@ -1264,7 +1264,19 @@ $("sign-in-form").onsubmit = async (event) => {
   }
 };
 
+// Under its button, and gone once something in it is chosen.
+$("account-menu").ontoggle = (event) => {
+  if (event.newState !== "open") return;
+  const menu = $("account-menu");
+  const by = $("account").getBoundingClientRect();
+  menu.style.left = `${Math.max(8, by.right - menu.offsetWidth)}px`;
+  menu.style.top = `${by.bottom + 4}px`;
+  menu.querySelector(".menu-item:not([hidden])").focus();
+};
+$("keys").onclick = () => $("account-menu").hidePopover();
+
 $("sign-out").onclick = async () => {
+  $("account-menu").hidePopover();
   await call("DELETE", "/api/session").catch(() => {});
   show(false);
 };
