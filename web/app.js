@@ -274,6 +274,18 @@ async function goToBackup(at) {
   const text = "Its disks and settings become what they were then. How they are now is kept as a snapshot, so this can be undone.";
   if (await ask(`Go back to the backup of ${dateOf(one.taken)}?`, text, "Go Back")) aboutShots(site, vm, `backups/${one.id}/restore`, "Going back");
 }
+// The dialog for a VM made out of a backup: the site, the VM and the backup.
+let renewing = null;
+function openRenewing(at) {
+  const [site, vm] = namedBy(at);
+  renewing = [site, vm, backupOf(at)];
+  $("renewing-error").textContent = "";
+  $("renewing-go").disabled = false;
+  $("renewing-note").textContent = `It has the disks and settings ${vm.name} had on ${dateOf(renewing[2].taken)}, and a network address of its own. ${vm.name} stays as it is.`;
+  $("renewing-name").value = freeName(site, `${vm.name}-restored`);
+  $("renewing").showModal();
+  $("renewing-name").select();
+}
 async function dropBackup(at) {
   const [[site, vm], one] = [namedBy(at), backupOf(at)];
   if (await ask(`Delete the backup of ${dateOf(one.taken)}?`, "The VM stays as it is. This cannot be undone.", "Delete", { danger: true })) aboutShots(site, vm, `backups/${one.id}/delete`, "Deleting a backup");
@@ -697,6 +709,7 @@ const DO = {
   "back-up": backUpNow,
   "end-backups": endBackups,
   "go-to-backup": goToBackup,
+  "from-backup": openRenewing,
   "drop-backup": dropBackup,
   "new-key": () => openKeying(null),
   "change-key": (at) => openKeying(keys.list.find((key) => key.name === at.dataset.name)),
@@ -884,6 +897,40 @@ $("sorting-form").onsubmit = async (event) => {
   }
 };
 
+// A name no VM there has, which begins so.
+function freeName(site, begun) {
+  const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
+  let name = begun;
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
+  return name;
+}
+
+$("renewing-cancel").onclick = () => $("renewing").close();
+$("renewing").addEventListener("close", () => (renewing = null));
+$("renewing-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const mine = renewing;
+  const [site, vm, backup] = mine;
+  $("renewing-error").textContent = "";
+  $("renewing-go").disabled = true;
+  setTimeout(lookTasks, 150);
+  try {
+    const made = await call("POST", site.path(vm.id, `backups/${backup.id}/vm`), { name: $("renewing-name").value });
+    lookTasks();
+    await site.refresh();
+    if (renewing !== mine) return;
+    $("renewing").close();
+    // One that takes long is in Recent tasks until it is there.
+    if (made.id) location.hash = pageOf(site, { id: made.id });
+    else tasksOpen = true;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    if (renewing === mine) $("renewing-error").textContent = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for this. Update it there.` : why(e);
+  } finally {
+    if (renewing === mine) $("renewing-go").disabled = false;
+  }
+};
+
 // The Clone dialog: the site and the VM it is about.
 let cloned = null;
 
@@ -894,11 +941,7 @@ async function openCloning(site, vm) {
   $("cloning-go").disabled = false;
   $("cloning-title").textContent = vm.template ? `New VM from ${vm.name}` : `Clone ${vm.name}`;
   $("cloning-go").textContent = vm.template ? "Make VM" : "Clone";
-  const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
-  const begun = vm.template ? `${vm.name}-vm` : `${vm.name}-clone`;
-  let name = begun;
-  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
-  $("clone-name").value = name;
+  $("clone-name").value = freeName(site, vm.template ? `${vm.name}-vm` : `${vm.name}-clone`);
   $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {
     const not = s === site ? "" : !s.ready || s.offline ? "offline" : may(s.role, "administrator") ? "" : "not an administrator there";
     const one = new Option(not ? `${s.name} (${not})` : s.name, s.id);

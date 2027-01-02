@@ -261,6 +261,10 @@ pub fn router(app: App, door: Door) -> Router {
             post(backups::go_back),
         )
         .route(
+            "/api/vms/{id}/backups/{backup}/vm",
+            get(backups::making_vm).post(backups::make_vm),
+        )
+        .route(
             "/api/vms/{id}/backups/{backup}/delete",
             post(backups::remove),
         )

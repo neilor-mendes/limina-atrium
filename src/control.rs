@@ -443,6 +443,50 @@ impl Control {
         let (vm, stopped) = self.hold_to_copy(id)?;
         let agreed = self.agreed(&vm)?;
         let plan = clone::plan(&vm.path, asked.cdroms, agreed)?;
+        self.make_from(plan, &vm, id.to_string(), name, to, (alone, Some(stopped)))
+    }
+
+    /// Make another VM out of a backup of this one in `folder`, which may run meanwhile. It answers
+    /// as [`Control::clone_vm`] does, and [`Control::restoring`] says how it goes.
+    pub fn new_from_backup(
+        &self,
+        id: &str,
+        folder: &Path,
+        backup: &str,
+        name: &str,
+    ) -> Result<Cloning, Refusal> {
+        let name = name.trim().to_string();
+        let alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let to = self.place_for_new(&name)?;
+        let vm = self.find(id)?;
+        let key = format!("{id}/{backup}");
+        if held(&self.clones).get(&key).is_some_and(|c| !c.is_over()) {
+            return Err(Refusal::Conflict(
+                "A VM is being made from that backup already.".into(),
+            ));
+        }
+        let agreed = self.agreed(&vm)?;
+        let mut plan = clone::plan(&folder.join(backup).join("files"), true, agreed)?;
+        plan.system = limina::system(&vm.path);
+        self.make_from(plan, &vm, key, name, to, (alone, None))
+    }
+
+    /// How making a VM from a backup is going, or went.
+    pub fn restoring(&self, id: &str, backup: &str) -> Result<Cloning, Refusal> {
+        self.cloning(&format!("{id}/{backup}"))
+    }
+
+    /// Make what is planned of `vm`, known by `key` meanwhile. Nothing else is edited until it has
+    /// begun, and the VM stays stopped until it is over if that is asked for.
+    fn make_from(
+        &self,
+        plan: clone::Plan,
+        vm: &Vm,
+        key: String,
+        name: String,
+        to: PathBuf,
+        (alone, stopped): (MutexGuard<'_, ()>, Option<File>),
+    ) -> Result<Cloning, Refusal> {
         // With any port it could be given the original's, which then does not start.
         let ssh_port = match settings::pinned_port(&vm.path) {
             Some(pinned) => free_port(pinned, &self.list()?),
@@ -459,10 +503,10 @@ impl Control {
             id: None,
             error: None,
         };
-        held(&self.clones).insert(id.to_string(), cloning);
+        held(&self.clones).insert(key.clone(), cloning);
         drop(alone);
 
-        let (clones, of) = (self.clones.clone(), id.to_string());
+        let (clones, of) = (self.clones.clone(), key.clone());
         let copying = std::thread::spawn(move || {
             let made = plan.make(&empty, &to, ssh_port);
             // What is left of one that failed.
@@ -479,7 +523,7 @@ impl Control {
         while !copying.is_finished() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let now = self.cloning(id)?;
+        let now = self.cloning(&key)?;
         match now.error {
             Some(why) => Err(Refusal::Failed(anyhow::Error::msg(why))),
             None => Ok(now),

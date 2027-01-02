@@ -505,6 +505,8 @@ struct Job {
     name: String,
 }
 
+const NEW_FROM_BACKUP: &str = "New VM from backup";
+
 /// What of a request's body says what it is.
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -570,6 +572,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         ["vms", id, "backups", _, verb] if method == Method::POST => {
             let what = match verb {
                 "restore" => "Go back to backup",
+                "vm" => NEW_FROM_BACKUP,
                 "delete" => "Delete backup",
                 _ => return None,
             };
@@ -605,7 +608,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
         }
         _ => return None,
     };
-    let name = if vm.is_none() || what == "Clone" {
+    let name = if vm.is_none() || matches!(what, "Clone" | NEW_FROM_BACKUP) {
         said.name
     } else {
         String::new()
@@ -680,6 +683,9 @@ pub async fn record(
         .await
         .map_err(|e| Failure(StatusCode::PAYLOAD_TOO_LARGE, e.to_string()))?;
     let job = job(&parts.method, parts.uri.path(), &body);
+    // The last but one of `…/backups/{backup}/vm`.
+    let backup = job.as_ref().filter(|job| job.what == NEW_FROM_BACKUP);
+    let backup = backup.and_then(|_| parts.uri.path().rsplit('/').nth(1).map(str::to_string));
     let (from, detail) = (sender(&parts.extensions), detail(&body));
     let request = Request::from_parts(parts, Body::from(body));
     let Some(job) = job else {
@@ -699,7 +705,9 @@ pub async fn record(
                 && let Some(name) = with_id(&vms, vm).and_then(|vm| vm["name"].as_str())
             {
                 match job.what {
-                    "Clone" => app.tasks.name(id, &format!("{name} → {}", job.name)),
+                    "Clone" | NEW_FROM_BACKUP => {
+                        app.tasks.name(id, &format!("{name} → {}", job.name))
+                    }
                     _ => app.tasks.name(id, name),
                 }
             }
@@ -732,12 +740,15 @@ pub async fn record(
         }
         match job {
             Job {
-                what: "Clone",
+                what: "Clone" | NEW_FROM_BACKUP,
                 server,
                 vm: Some(vm),
                 ..
             } => {
-                let long = Long::Clone(vm);
+                let long = match backup {
+                    Some(backup) => Long::FromBackup(vm, backup),
+                    None => Long::Clone(vm),
+                };
                 let error = tokio::time::timeout(LOOK, long.follow(&app, server.as_deref(), id));
                 // Most are over by now, and are then told so at once.
                 if let Ok(error) = error.await {
@@ -786,6 +797,8 @@ pub async fn record(
 enum Long {
     /// A clone of the VM with this id.
     Clone(String),
+    /// A VM being made from this VM's backup.
+    FromBackup(String, String),
     Making(String),
     /// The backup being made of the VM with this id.
     Backup(String),
@@ -798,6 +811,10 @@ impl Long {
             (Self::Clone(id), None) => {
                 return Ok(serde_json::to_value(app.control.cloning(id).map_err(why)?)?);
             }
+            (Self::FromBackup(id, backup), None) => {
+                let now = app.control.restoring(id, backup).map_err(why)?;
+                return Ok(serde_json::to_value(now)?);
+            }
             (Self::Making(token), None) => {
                 return Ok(serde_json::to_value(
                     app.control.making(token).map_err(why)?,
@@ -807,6 +824,9 @@ impl Long {
                 return Ok(serde_json::to_value(backups::look(app, id).map_err(why)?)?);
             }
             (Self::Backup(id), Some(_)) => format!("/api/vms/{id}/backups/now"),
+            (Self::FromBackup(id, backup), Some(_)) => {
+                format!("/api/vms/{id}/backups/{backup}/vm")
+            }
             (Self::Clone(id), Some(_)) => format!("/api/vms/{id}/clone"),
             (Self::Making(token), Some(_)) => format!("/api/vms/new/{token}"),
         };

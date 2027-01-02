@@ -147,6 +147,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
 | `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
 | `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
+| `GET`, `POST /api/vms/{id}/backups/{backup}/vm` | body `{"name": "web-restored"}` makes another VM of it; `GET` says how that is going, or went |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
 | `GET /api/vms/storage` | the disk's size and room, and what each VM, its snapshots, its backups and the downloaded images take, in bytes |
 | `POST /api/vms/storage/forget-images` | delete the downloaded images |
@@ -317,6 +318,8 @@ back to one or deletes one; an operator can make one with **Back Up Now**.
 - Atrium has to be running at the time, and the Mac awake. If either comes more than half an hour
   late, a VM in use by then is not shut down, and that backup is left out. One that is off is backed up.
 - The folder has to be there already, so that nothing is written where a disk is not connected.
+- **New VM…**, beside a backup, makes another VM of it, to look something up or to try it out. It has
+  a network address of its own, as a clone has, and the VM the backup is of can go on running.
 - What came of each is in **Recent tasks**, and why the last failed is on the page.
 
 Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM back whose folder is
