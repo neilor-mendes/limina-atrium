@@ -36,6 +36,7 @@ use crate::access::{ROLE, Role, Who};
 use crate::identity::fingerprint;
 use crate::keys::{random_token, save_private};
 use crate::server::{Failure, Shared};
+use crate::transfer;
 
 const PORT: u16 = 7345;
 const CONNECT: Duration = Duration::from_secs(5);
@@ -484,6 +485,24 @@ pub async fn pass(
     Extension(who): Extension<Who>,
     request: Request,
 ) -> Result<Response, Failure> {
+    pass_up_to(4 << 10, app, who, request).await
+}
+
+/// The same for a piece of something that is uploaded there.
+pub async fn pass_piece(
+    State(app): State<Arc<Shared>>,
+    Extension(who): Extension<Who>,
+    request: Request,
+) -> Result<Response, Failure> {
+    pass_up_to(transfer::LARGEST, app, who, request).await
+}
+
+async fn pass_up_to(
+    most: usize,
+    app: Arc<Shared>,
+    who: Who,
+    request: Request,
+) -> Result<Response, Failure> {
     let path = request.uri().path();
     let (id, rest) = path
         .strip_prefix("/api/servers/")
@@ -512,7 +531,7 @@ pub async fn pass(
     // Its key may be allowed more than who asks is here.
     headers.insert(ROLE, who.role.header());
     let browser = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
-    let body = to_bytes(body, 4 << 10)
+    let body = to_bytes(body, most)
         .await
         .map_err(|e| Failure(StatusCode::PAYLOAD_TOO_LARGE, e.to_string()))?;
     let mut answer = there

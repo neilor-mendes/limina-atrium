@@ -43,6 +43,7 @@ use crate::space;
 use crate::tasks::{self, Tasks};
 use crate::transfer::{self, Transfers};
 use crate::tries::Tries;
+use crate::uploads::{self, Uploads};
 use crate::usage::{Series, Span};
 
 const COOKIE: &str = "atrium_session";
@@ -112,6 +113,7 @@ pub struct Shared {
     pub hours: AllHours,
     pub alerts: Alerts,
     pub transfers: Transfers,
+    pub uploads: Uploads,
     /// Whether macOS starts this Atrium then.
     pub at_login: AtomicBool,
     /// The browsers signed in, by the hash of their cookie. Lost when Atrium ends.
@@ -122,8 +124,15 @@ pub struct Shared {
 type App = Arc<Shared>;
 
 impl Shared {
-    pub fn new(control: Control, keys: Keys, servers: Servers, tasks: Tasks, name: String) -> App {
+    pub fn new(
+        mut control: Control,
+        keys: Keys,
+        servers: Servers,
+        tasks: Tasks,
+        name: String,
+    ) -> App {
         let beside = |name: &str| keys.path().with_file_name(name);
+        control.set_uploads(beside("images"));
         Arc::new(Self {
             chosen: Chosen::at(beside("login.toml")),
             labels: Labels::at(beside("labels.toml")),
@@ -131,6 +140,7 @@ impl Shared {
             hours: AllHours::at(beside("hours.toml")),
             alerts: Alerts::at(beside("alerts.toml")),
             transfers: Transfers::default(),
+            uploads: Uploads::default(),
             control,
             keys,
             servers,
@@ -261,6 +271,10 @@ pub fn router(app: App, door: Door) -> Router {
             post(backups::go_back),
         )
         .route(
+            "/api/vms/{id}/backups/{backup}/vm",
+            get(backups::making_vm).post(backups::make_vm),
+        )
+        .route(
             "/api/vms/{id}/backups/{backup}/delete",
             post(backups::remove),
         )
@@ -275,6 +289,10 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/alerts/test", post(alerts::test))
         .route("/api/vms/storage", get(space::show))
         .route("/api/vms/storage/forget-images", post(space::forget_images))
+        .route("/api/vms/images", post(uploads::begin))
+        .route("/api/vms/images/delete", post(uploads::remove))
+        .route("/api/vms/images/{token}", get(uploads::look))
+        .route("/api/vms/images/{token}/end", post(uploads::end))
         .route("/api/vms/usage/{span}", get(usage_of_all))
         .route("/api/vms/{id}/usage/{span}", get(usage))
         .route("/api/tasks/{seen}", get(tasks::list))
@@ -285,6 +303,7 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/settings", get(settings).post(change))
         .route("/api/vms/{id}/forwards", post(set_forwards))
         .route("/api/vms/{id}/agent", get(agent_command).post(update_agent))
+        .route("/api/vms/{id}/guest-disk", post(grow_in_guest))
         .route("/api/me", get(access::me))
         .route("/api/keys", get(access::list).post(access::create))
         .route("/api/keys/role", post(access::change))
@@ -300,8 +319,13 @@ pub fn router(app: App, door: Door) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), tasks::record))
         // The last is the first a request meets.
         .route_layer(middleware::from_fn_with_state(app.clone(), need_key));
-    // These log what they do themselves, and take the pieces of disks.
+    // These log what they do themselves, and take the pieces of disks and images.
     let transfers = Router::new()
+        .route("/api/vms/images/{token}/pieces/{piece}", put(uploads::take))
+        .route(
+            "/api/servers/{id}/vms/images/{token}/pieces/{piece}",
+            put(servers::pass_piece),
+        )
         .route("/api/transfers", post(transfer::begin))
         .route("/api/transfers/{task}/cancel", post(transfer::cancel))
         .route("/api/vms/transfer/send", post(transfer::send))
@@ -716,6 +740,21 @@ async fn update_agent(State(app): State<App>, Path(id): Path<String>) -> Result<
     blocking(app, move |c| c.update_agent(&id)).await.map(Json)
 }
 
+#[derive(Deserialize)]
+struct Mount {
+    mount: String,
+}
+
+async fn grow_in_guest(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<Mount>,
+) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.grow_in_guest(&id, &body.mount))
+        .await
+        .map(Json)
+}
+
 async fn agent_command(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -971,6 +1010,7 @@ mod tests {
             ("POST", "/api/vms/no/forwards", Role::Administrator),
             ("GET", "/api/vms/no/agent", Role::Administrator),
             ("POST", "/api/vms/no/agent", Role::Administrator),
+            ("POST", "/api/vms/no/guest-disk", Role::Administrator),
             ("POST", "/api/transfers/1/cancel", Role::Administrator),
             ("POST", "/api/vms/transfer/send", Role::Administrator),
             ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),

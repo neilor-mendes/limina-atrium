@@ -191,6 +191,23 @@
     </div>
   </form>
 </dialog>
+<input type="file" id="iso-file" accept=".iso" aria-label="ISO to upload" hidden>
+<dialog id="renewing" class="dialog max-w-md" aria-labelledby="renewing-title">
+  <h2 id="renewing-title" class="text-heading">New VM from a backup</h2>
+  <form id="renewing-form" class="form mt-2 grid gap-3">
+    <p id="renewing-note" class="text-muted wrap-anywhere"></p>
+    <div class="grid gap-1">
+      <label class="label" for="renewing-name">Name</label>
+      <input class="field" id="renewing-name" maxlength="100" required autocomplete="off">
+    </div>
+    <p class="hint">Inside, the guest is the same: change its host name and SSH host keys if both are to be on one network.</p>
+    <p id="renewing-error" class="problem" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="renewing-cancel" class="btn">Cancel</button>
+      <button id="renewing-go" class="btn btn-primary">Make VM</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="cloning" class="dialog max-w-md" aria-labelledby="cloning-title">
   <h2 id="cloning-title" class="text-heading wrap-anywhere"></h2>
   <form id="cloning-form" class="form mt-2 grid gap-3">

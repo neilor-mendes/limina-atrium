@@ -23,7 +23,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::alerts::Kind;
-use crate::control::Refusal;
+use crate::control::{Cloning, Refusal};
 use crate::hours;
 use crate::keys::save_private;
 use crate::server::{Failure, Shared, blocking};
@@ -579,6 +579,35 @@ pub async fn go_back(
     .map(Json)
 }
 
+#[derive(Deserialize)]
+pub struct Named {
+    name: String,
+}
+
+/// Make another VM out of one, and leave the VM it is of as it is.
+pub async fn make_vm(
+    State(app): State<Arc<Shared>>,
+    At((id, backup)): At<(String, String)>,
+    Json(Named { name }): Json<Named>,
+) -> Result<Json<Cloning>, Failure> {
+    let there = app.clone();
+    blocking(app, move |control| {
+        let from = known(&there, &id, &backup)?;
+        control.new_from_backup(&id, &from, &backup, &name)
+    })
+    .await
+    .map(Json)
+}
+
+pub async fn making_vm(
+    State(app): State<Arc<Shared>>,
+    At((id, backup)): At<(String, String)>,
+) -> Result<Json<Cloning>, Failure> {
+    blocking(app, move |c| c.restoring(&id, &backup))
+        .await
+        .map(Json)
+}
+
 pub async fn remove(
     State(app): State<Arc<Shared>>,
     At((id, backup)): At<(String, String)>,
@@ -686,6 +715,44 @@ mod tests {
         let now = |shut_down| make_now(State(app.clone()), At("u".into()), Json(Now { shut_down }));
         assert_eq!(now(false).await.unwrap_err().0, StatusCode::CONFLICT);
         assert!(app.control.find("u").unwrap().pid.is_some());
+    }
+
+    #[tokio::test]
+    async fn another_vm_is_made_of_a_backup_while_its_own_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, folder) = site(dir.path(), true);
+        let bundle = dir.path().join("vm.liminavm");
+        let text = std::fs::read_to_string(bundle.join("vm.toml")).unwrap();
+        let disk = "[[disk]]\npath = \"disks/a.raw\"\n";
+        std::fs::write(bundle.join("vm.toml"), text + disk).unwrap();
+        std::fs::create_dir_all(bundle.join("disks")).unwrap();
+        std::fs::write(bundle.join("disks/a.raw"), "then").unwrap();
+        schedule(&app, plan(&folder, 2, true)).await.unwrap();
+        let of = |backup: &str, name: &str| {
+            let named = Named { name: name.into() };
+            let (at, app) = (("u".to_string(), backup.to_string()), app.clone());
+            make_vm(State(app), At(at), Json(named))
+        };
+        assert_eq!(back_up(&app), None);
+        let into = app.backups.of("u").unwrap().unwrap().into;
+        let backup = snapshots::list(&into).unwrap().remove(0).id;
+        app.control.start("u").unwrap();
+        std::fs::write(bundle.join("disks/a.raw"), "now").unwrap();
+        let made = of(&backup, "new").await.unwrap().0;
+        let id = made.id.unwrap();
+        assert_ne!(id, "u");
+        let new = dir.path().join("new.liminavm");
+        let holds = |at: &Path| std::fs::read_to_string(at.join("disks/a.raw")).unwrap();
+        assert_eq!((holds(&new), holds(&bundle)), ("then".into(), "now".into()));
+        assert!(app.control.find("u").unwrap().pid.is_some());
+        assert_eq!(app.control.restoring("u", &backup).unwrap().id, Some(id));
+
+        assert_eq!(
+            of(&backup, "new").await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        assert!(of("../..", "other").await.is_err());
+        assert!(!dir.path().join("other.liminavm").exists());
     }
 
     #[tokio::test]

@@ -48,6 +48,7 @@ class Site {
     this.offline = "";
     this.mac = null;
     this.images = null;
+    this.isos = null;
     // What is under way or went wrong here, by VM. The server does not know either.
     this.busy = new Map();
     this.failed = new Map();
@@ -98,6 +99,7 @@ class Site {
     if (!means || this.asking < 0) return;
     this.mac = means.mac;
     this.images = means.images;
+    this.isos = means.isos;
     draw();
   }
 
@@ -274,6 +276,18 @@ async function goToBackup(at) {
   const text = "Its disks and settings become what they were then. How they are now is kept as a snapshot, so this can be undone.";
   if (await ask(`Go back to the backup of ${dateOf(one.taken)}?`, text, "Go Back")) aboutShots(site, vm, `backups/${one.id}/restore`, "Going back");
 }
+// The dialog for a VM made out of a backup: the site, the VM and the backup.
+let renewing = null;
+function openRenewing(at) {
+  const [site, vm] = namedBy(at);
+  renewing = [site, vm, backupOf(at)];
+  $("renewing-error").textContent = "";
+  $("renewing-go").disabled = false;
+  $("renewing-note").textContent = `It has the disks and settings ${vm.name} had on ${dateOf(renewing[2].taken)}, and a network address of its own. ${vm.name} stays as it is.`;
+  $("renewing-name").value = freeName(site, `${vm.name}-restored`);
+  $("renewing").showModal();
+  $("renewing-name").select();
+}
 async function dropBackup(at) {
   const [[site, vm], one] = [namedBy(at), backupOf(at)];
   if (await ask(`Delete the backup of ${dateOf(one.taken)}?`, "The VM stays as it is. This cannot be undone.", "Delete", { danger: true })) aboutShots(site, vm, `backups/${one.id}/delete`, "Deleting a backup");
@@ -436,6 +450,81 @@ async function lookRoom(site, now = false) {
   }
   draw();
 }
+
+// The ISOs on their way from this page to a server: {id, site, name, size, sent, error}.
+let uploads = [];
+let lastUpload = 0;
+function pickImage(at) {
+  const input = $("iso-file");
+  input.value = "";
+  input.onchange = () => input.files[0] && upload(siteOf(at.dataset.site), input.files[0]);
+  input.click();
+}
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+async function sendPiece(path, bytes) {
+  for (let tries = 1; ; tries++) {
+    let answer = null;
+    try {
+      answer = await fetch(path, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: bytes });
+    } catch (e) {
+      // A connection that broke may be back, but a file that changed or is gone is not.
+      if (tries >= 8) throw new Error("The connection broke.");
+    }
+    if (answer?.ok) return;
+    if (answer && (answer.status !== 502 || tries >= 8)) {
+      const said = await answer.json().catch(() => ({}));
+      const message = said.error || `The server answered ${answer.status}.`;
+      throw answer.status === 401 ? new SignedOut(message) : new Error(message);
+    }
+    await wait(1000 * tries);
+  }
+}
+async function upload(site, file) {
+  const one = { id: String(++lastUpload), site, name: file.name, size: file.size, sent: 0, error: "" };
+  uploads = [...uploads.filter((other) => !(other.error && other.site === site && other.name === file.name)), one];
+  draw();
+  let path = "";
+  const going = () => uploads.includes(one);
+  try {
+    const { uploading, piece } = await call("POST", `${site.base}/images`, { name: file.name, size: file.size });
+    path = `${site.base}/images/${uploading}`;
+    lookTasks();
+    for (let n = 0; n * piece < file.size && going(); n++) {
+      const bytes = await file.slice(n * piece, (n + 1) * piece).arrayBuffer().catch(() => {
+        throw new Error("The file could not be read.");
+      });
+      await sendPiece(`${path}/pieces/${n}`, bytes);
+      one.sent = Math.min(file.size, (n + 1) * piece);
+      draw();
+    }
+    await call("POST", `${path}/end`, { done: going() });
+    uploads = uploads.filter((other) => other !== one);
+  } catch (e) {
+    if (path) call("POST", `${path}/end`, { done: false }).catch(() => {});
+    one.error = e.message.endsWith(" 404.") || e.message.endsWith(" 405.") ? `The Atrium of ${site.name} is too old to take images. Update it there.` : why(e);
+    if (e instanceof SignedOut) show(false);
+  }
+  await site.look();
+  draw();
+  lookTasks();
+}
+const stopUpload = (at) => {
+  uploads = uploads.filter((one) => one.id !== at.dataset.upload);
+  draw();
+};
+addEventListener("beforeunload", (event) => uploads.some((one) => !one.error) && event.preventDefault());
+async function dropImage(at) {
+  const [site, name] = [siteOf(at.dataset.site), at.dataset.image];
+  if (!(await ask(`Delete ${name}?`, `It is deleted from ${site.name}, and no longer offered for new VMs. This cannot be undone.`, "Delete", { danger: true }))) return;
+  try {
+    await call("POST", `${site.base}/images/delete`, { name });
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    await ask(`${name} was not deleted`, why(e), "OK", { only: true });
+  }
+  await site.look();
+  lookTasks();
+}
 async function forgetImages(at) {
   const site = siteOf(at.dataset.site);
   const text = `This frees ${gb(room.space.images.bytes)}. The VMs there are stay as they are. The next new VM with a system on it takes longer, as its image is downloaded again.`;
@@ -492,7 +581,7 @@ function gone(what, text) {
   return [head({ glyph: "alert", title: what, state: "", tabs: [], to: () => "" }), scroll("gone", h("div", { class: "panel grid justify-items-start gap-3 p-4" }, h("p", null, text), h("a", { class: "btn", href: "#all/overview" }, "All Servers")))];
 }
 
-const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts });
+const over = () => ({ usage: spent.usage, span, tables, shots, room, only, alerts, uploads });
 // Only where there are charts to show it.
 function lookUsageOf(site) {
   const vm = route.kind === "vm" ? vmOf(site, route.vm) : null;
@@ -673,6 +762,14 @@ const DO = {
     const [site, vm] = namedBy(at);
     site.act(vm.id, "agent", "Updating the agent");
   },
+  "grow-in-guest": async (at) => {
+    const [site, vm] = namedBy(at);
+    const { mount } = at.dataset;
+    const room = vm.guest?.disks.find((d) => d.mount === mount)?.room_mib;
+    if (!room) return;
+    const text = `Its partition and file system get the ${gb(room * 2 ** 20)} that are free right after them, while the VM runs. They cannot be made smaller again. A backup or snapshot from before lets you go back.`;
+    if (await ask(`Grow ${mount} in ${vm.name}?`, text, "Grow")) site.act(vm.id, "guest-disk", "Growing the disk", { mount });
+  },
   "install-agent": (at) => installAgent(...namedBy(at)),
   pick: (at) => (at.checked ? picked.add(at.dataset.vm) : picked.delete(at.dataset.vm), draw()),
   "pick-all": (at) => {
@@ -690,6 +787,9 @@ const DO = {
   "go-back": goBack,
   "drop-shot": dropShot,
   "forget-images": forgetImages,
+  "upload-image": pickImage,
+  "stop-upload": stopUpload,
+  "drop-image": dropImage,
   "test-alert": testAlert,
   "stop-copying": (at) => call("POST", `/api/transfers/${at.dataset.task}/cancel`).catch(() => {}).then(lookTasks),
   older: () => lookLog(true),
@@ -697,6 +797,7 @@ const DO = {
   "back-up": backUpNow,
   "end-backups": endBackups,
   "go-to-backup": goToBackup,
+  "from-backup": openRenewing,
   "drop-backup": dropBackup,
   "new-key": () => openKeying(null),
   "change-key": (at) => openKeying(keys.list.find((key) => key.name === at.dataset.name)),
@@ -884,6 +985,40 @@ $("sorting-form").onsubmit = async (event) => {
   }
 };
 
+// A name no VM there has, which begins so.
+function freeName(site, begun) {
+  const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
+  let name = begun;
+  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
+  return name;
+}
+
+$("renewing-cancel").onclick = () => $("renewing").close();
+$("renewing").addEventListener("close", () => (renewing = null));
+$("renewing-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const mine = renewing;
+  const [site, vm, backup] = mine;
+  $("renewing-error").textContent = "";
+  $("renewing-go").disabled = true;
+  setTimeout(lookTasks, 150);
+  try {
+    const made = await call("POST", site.path(vm.id, `backups/${backup.id}/vm`), { name: $("renewing-name").value });
+    lookTasks();
+    await site.refresh();
+    if (renewing !== mine) return;
+    $("renewing").close();
+    // One that takes long is in Recent tasks until it is there.
+    if (made.id) location.hash = pageOf(site, { id: made.id });
+    else tasksOpen = true;
+  } catch (e) {
+    if (e instanceof SignedOut) return show(false);
+    if (renewing === mine) $("renewing-error").textContent = e.message.endsWith(" 404.") ? `The Atrium of ${site.name} is too old for this. Update it there.` : why(e);
+  } finally {
+    if (renewing === mine) $("renewing-go").disabled = false;
+  }
+};
+
 // The Clone dialog: the site and the VM it is about.
 let cloned = null;
 
@@ -894,11 +1029,7 @@ async function openCloning(site, vm) {
   $("cloning-go").disabled = false;
   $("cloning-title").textContent = vm.template ? `New VM from ${vm.name}` : `Clone ${vm.name}`;
   $("cloning-go").textContent = vm.template ? "Make VM" : "Clone";
-  const names = new Set(site.vms.map((one) => one.name.toLowerCase()));
-  const begun = vm.template ? `${vm.name}-vm` : `${vm.name}-clone`;
-  let name = begun;
-  for (let n = 2; names.has(name.toLowerCase()); n++) name = `${begun}-${n}`;
-  $("clone-name").value = name;
+  $("clone-name").value = freeName(site, vm.template ? `${vm.name}-vm` : `${vm.name}-clone`);
   $("clone-server").replaceChildren(...[site, ...sites.filter((s) => s !== site)].map((s) => {
     const not = s === site ? "" : !s.ready || s.offline ? "offline" : may(s.role, "administrator") ? "" : "not an administrator there";
     const one = new Option(not ? `${s.name} (${not})` : s.name, s.id);

@@ -354,10 +354,7 @@ function serverPageOf(site, route, picked, over) {
   const note = site.offline && offlineNote(site);
   const list = site.vms.map((vm) => [site, vm]);
   if (route.tab === "vms") return [top, scroll(key, note, vmsTab(list, picked, false, !site.offline && may(site.role, "administrator") && site.id, over.only))];
-  if (route.tab === "images") {
-    const how = h("p", { class: "p-4 text-muted" }, "Atrium offers the ISOs of the folder it was started with, as in ", h("code", null, "atrium serve --images ~/Downloads"), ". A new VM can have any other ISO of that Mac by its path.");
-    return [top, scroll(key, note, site.images?.length ? panel("Installer images", table(["Name"], site.images.map((name) => row(name, [h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), name)])))) : panel("Installer images", how))];
-  }
+  if (route.tab === "images") return [top, scroll(key, note, imagesOf(site, over.uploads))];
   if (route.tab === "storage") return [top, scroll(key, note, storageOf(site, over.room))];
   if (route.tab === "alerts" && may(site.role, "administrator")) return [top, scroll(key, note, alertsOf(site, over.alerts))];
   const { cpu, held } = used(site);
@@ -403,12 +400,34 @@ function guestOf(site, vm) {
   const says = { current: "up to date", other: "Limina has another version", old: "too old to update from here" };
   const told = agent ? [version, says[agent.standing]].filter(Boolean).join(", ") : "Not connected";
   const act = canMake(vm) && (agent?.standing === "other" ? button("Update Agent", "", "", { "data-do": "update-agent", ...about }) : (!agent || agent.standing === "old") && button("Install Agent…", "", "", { "data-do": "install-agent", ...about }));
-  const full = disks.map((d) => row(d.mount, [d.mount, small(d.used_mib, d.total_mib, `${gb(d.used_mib * 2 ** 20)} of ${gb(d.total_mib * 2 ** 20)}`)]));
+  const mib = (n) => gb(n * 2 ** 20);
+  // Space its disk has that it does not, as after the disk was made larger.
+  const more = (d) => d.room_mib > 0 && h("p", { class: "hint mt-1 whitespace-normal" }, `${mib(d.room_mib)} more on its disk. ${d.stuck || ""}`);
+  const grow = (d) => d.room_mib > 0 && !d.stuck && canMake(vm) && h("div", { class: "flex justify-end" }, button("Grow…", "", "", { "data-do": "grow-in-guest", "data-mount": d.mount, "aria-label": `Grow ${d.mount}`, ...about }));
+  const full = disks.map((d) => row(d.mount, [d.mount, h("div", null, small(d.used_mib, d.total_mib, `${mib(d.used_mib)} of ${mib(d.total_mib)}`), more(d)), grow(d)]));
   return h("section", { class: "panel", "data-key": "guest" },
     h("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-line pr-2" }, h("h2", { class: "panel-title border-0" }, "Guest"), act),
     facts([["Agent", told], ["Host name", hostname], ["Kernel", kernel], ...nics.map((n) => [n.name, n.addresses.join(", ")])]),
     !agent && h("p", { class: "hint px-4 pb-4" }, "With Limina's agent, a guest says here how full its disks are and what its addresses are, and can be shut down more reliably."),
-    full.length > 0 && table(["Disk in the guest", "Used"], full));
+    full.length > 0 && table(["Disk in the guest", "Used", h("span", { class: "sr-only" }, "Actions")], full));
+}
+
+// The ISOs a server offers for new VMs. `uploads` are those on their way there from this page.
+function imagesOf(site, uploads) {
+  // An older Atrium there tells only their names, and takes none.
+  const { images, isos } = site;
+  const makes = Boolean(isos) && !site.offline && may(site.role, "administrator");
+  const list = isos || (images || []).map((name) => ({ name }));
+  const coming = uploads.filter((one) => one.site === site);
+  const named = (name) => h("span", { class: "flex items-center gap-2" }, icon("cd", "text-muted"), h("span", { class: "wrap-anywhere whitespace-normal" }, name));
+  const rows = [
+    ...coming.map((one) => row(`coming ${one.name}`, [named(one.name), one.error ? h("span", { class: "text-danger wrap-anywhere whitespace-normal", role: "alert" }, one.error) : `${gb(one.sent)} of ${gb(one.size)}`, h("div", { class: "flex justify-end" }, button(one.error ? "Dismiss" : "Cancel", "", "", { "data-do": "stop-upload", "data-upload": one.id, "aria-label": `${one.error ? "Dismiss" : "Cancel"} ${one.name}` }))])),
+    ...list.map((iso) => row(iso.name, [named(iso.name), iso.bytes === undefined ? "" : gb(iso.bytes), makes && iso.uploaded && h("div", { class: "flex justify-end" }, button("Delete…", "", "btn-danger", { "data-do": "drop-image", "data-site": site.id, "data-image": iso.name, "aria-label": `Delete ${iso.name}` }))])),
+  ];
+  return [h("section", { class: "panel", "data-key": "installers" }, h("h2", { class: "panel-title" }, "Installer images"),
+    makes && h("div", { class: "border-b border-line p-2" }, button("Upload ISO…", "plus", "", { "data-do": "upload-image", "data-site": site.id })),
+    rows.length ? table(["Name", "Size", h("span", { class: "sr-only" }, "Actions")], rows) : h("p", { class: "p-4 text-muted" }, "There are none yet.")),
+  h("p", { class: "hint", "data-key": "about" }, `They are offered for a new VM on ${site.name}.`, makes && " An upload goes on while this page is open. ISOs of a folder on that Mac are here too if Atrium is started with it, as in ", makes && h("code", null, "atrium serve --images ~/Downloads"), makes && ".")];
 }
 
 // What a VM was, to go back to. `shots` is { list, error }, with no list until it is known.
@@ -449,7 +468,7 @@ function backupsOf(site, vm, { list, error }) {
         doing !== null && stateOf("busy", doing || "Backing up")),
       plan ? facts([["When", everyOf(plan).replace("e", "E")], ["Next", dateOf(plan.next * 1000)], ["If running", "Shut down, copied and started again"], ["Keeps", plan.keep === 1 ? "The newest" : `The newest ${plan.keep}`], ["Folder", plan.into]]) : h("p", { class: "p-4 text-muted" }, `${vm.name} is not backed up.`)),
     plan && h("section", { class: "panel", "data-key": "backups" }, backups.length ? table(["Backup of", h("span", { class: "sr-only" }, "Actions")], backups.map((one) => row(one.id, [dateOf(one.taken),
-      canMake(vm) && h("div", { class: "flex justify-end gap-2" }, button("Go Back…", "", "", { "data-do": "go-to-backup", ...about, "data-shot": one.id, disabled: !off, "aria-label": `Go back to ${dateOf(one.taken)}` }), button("Delete…", "", "btn-danger", { "data-do": "drop-backup", ...about, "data-shot": one.id, disabled: busy, "aria-label": `Delete the backup of ${dateOf(one.taken)}` }))])))
+      canMake(vm) && h("div", { class: "flex justify-end gap-2" }, button("Go Back…", "", "", { "data-do": "go-to-backup", ...about, "data-shot": one.id, disabled: !off, "aria-label": `Go back to ${dateOf(one.taken)}` }), button("New VM…", "", "", { "data-do": "from-backup", ...about, "data-shot": one.id, disabled: busy, "aria-label": `New VM from the backup of ${dateOf(one.taken)}` }), button("Delete…", "", "btn-danger", { "data-do": "drop-backup", ...about, "data-shot": one.id, disabled: busy, "aria-label": `Delete the backup of ${dateOf(one.taken)}` }))])))
       : h("p", { class: "p-4 text-muted" }, away ? "The backups cannot be listed now." : "There are none yet.")),
     h("p", { class: "hint", "data-key": "about" }, `A backup has the disks in the VM's folder, its settings, TPM and firmware variables. Atrium has to be running on ${site.name} at the time, and the Mac awake. A VM in use more than half an hour after the time is not shut down late: that backup is left out.${vm.state === "stopped" ? "" : " Shut the VM down to go back to a backup."}`)];
 }

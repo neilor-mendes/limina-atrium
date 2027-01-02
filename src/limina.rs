@@ -124,6 +124,10 @@ pub struct GuestDisk {
     pub mount: String,
     pub used_mib: u64,
     pub total_mib: u64,
+    /// How much of its disk, beside it, it could grow into.
+    pub room_mib: Option<u64>,
+    /// Why it cannot be grown into that from here.
+    pub stuck: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,7 +141,12 @@ impl Guest {
     fn apply(guest: &mut Option<Self>, key: &str, value: &str) {
         if !matches!(
             key,
-            "agent" | "guest-hostname" | "guest-kernel" | "guest-disks" | "guest-nics"
+            "agent"
+                | "guest-hostname"
+                | "guest-kernel"
+                | "guest-disks"
+                | "guest-room"
+                | "guest-nics"
         ) {
             return;
         }
@@ -160,9 +169,25 @@ impl Guest {
                         used_mib: parts.next()?.parse().ok()?,
                         total_mib: parts.next()?.parse().ok()?,
                         mount: parts.next()?.into(),
+                        room_mib: None,
+                        stuck: None,
                     })
                 };
                 guest.disks = items().filter_map(disk).collect();
+            }
+            // By a disk's place in the line before.
+            "guest-room" => {
+                for item in items() {
+                    let mut parts = item.splitn(3, ' ');
+                    let mut next = || parts.next().unwrap_or_default();
+                    let (n, mib, why) = (next().parse::<usize>(), next().parse(), next());
+                    if let (Ok(n), Ok(mib)) = (n, mib)
+                        && let Some(disk) = guest.disks.get_mut(n)
+                    {
+                        disk.room_mib = Some(mib);
+                        disk.stuck = Some(why.to_string()).filter(|w| !w.is_empty());
+                    }
+                }
             }
             _ => {
                 let nic = |item: &str| {
@@ -439,6 +464,7 @@ pub(crate) mod tests {
             "guest-hostname web",
             "guest-kernel 6.12.1",
             "guest-disks 700 8000 /\t5 bad /x\t1 2 /my data",
+            "guest-room 1 9 swap is in between\t0 24000 \t7 1 \tx",
             "guest-nics eth0=10.0.2.15,fd00::1\teth1=",
         ] {
             told.apply(line);
@@ -453,6 +479,11 @@ pub(crate) mod tests {
             .map(|d| (d.mount.as_str(), d.used_mib, d.total_mib))
             .collect();
         assert_eq!(disks, [("/", 700, 8000), ("/my data", 1, 2)]);
+        let room: Vec<_> = (guest.disks.iter())
+            .map(|d| (d.room_mib, d.stuck.as_deref()))
+            .collect();
+        let swap = Some("swap is in between");
+        assert_eq!(room, [(Some(24000), None), (Some(9), swap)]);
         assert_eq!(guest.nics[0].addresses, ["10.0.2.15", "fd00::1"]);
         assert!(guest.nics[1].addresses.is_empty());
     }

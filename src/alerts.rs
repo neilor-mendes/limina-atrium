@@ -359,6 +359,8 @@ mod tests {
                 mount,
                 used_mib,
                 total_mib: 1000,
+                room_mib: None,
+                stuck: None,
             }];
             vms[0].guest = Some(Guest {
                 disks,

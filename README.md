@@ -131,6 +131,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/agent` | have limina put its own agent in the place of the running guest's |
+| `POST /api/vms/{id}/guest-disk` | body `{"mount": "/"}` has the running guest give that file system the space beside it |
 | `GET /api/vms/{id}/agent` | the command that installs it over SSH, for a guest without one |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
@@ -145,8 +146,13 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/vms/{id}/backups` | its schedule, its backups, newest first, and what one being made is at |
 | `POST /api/vms/{id}/backups/schedule` | body `{"weekday": 6, "hour": 2, "minute": 0, "keep": 7, "folder": "/Volumes/Backup", "shut_down": true}`; 0 is Sunday, and without `weekday` it is every day |
 | `POST /api/vms/{id}/backups/end` | schedule no more; those there are stay |
+| `POST /api/vms/images` | body `{"name": "debian.iso", "size": 123456789}` begins an upload; answers `uploading`, a token, and `piece`, a size |
+| `PUT /api/vms/images/{token}/pieces/{n}` | the bytes of each piece of that size, in order from 0; the last has the rest |
+| `POST /api/vms/images/{token}/end` | body `{"done": true}` keeps it, `false` gives it up; `GET /api/vms/images/{token}` says how it goes |
+| `POST /api/vms/images/delete` | body `{"name": "debian.iso"}`, one that was uploaded |
 | `GET`, `POST /api/vms/{id}/backups/now` | body `{"shut_down": true}` makes one; `GET` says how that is going, or went |
 | `POST /api/vms/{id}/backups/{backup}/restore`, `…/delete` | as of a snapshot |
+| `GET`, `POST /api/vms/{id}/backups/{backup}/vm` | body `{"name": "web-restored"}` makes another VM of it; `GET` says how that is going, or went |
 | `GET /api/vms/{id}/usage/{hour or day}` | what it used: `[start of the step, MiB held, thousandths of the Mac's CPU]` |
 | `GET /api/vms/storage` | the disk's size and room, and what each VM, its snapshots, its backups and the downloaded images take, in bytes |
 | `POST /api/vms/storage/forget-images` | delete the downloaded images |
@@ -182,8 +188,11 @@ disk that had grown before something failed, which the error names:
   "machine": "acpi", "nested_virt": false, "snd_short_steps": true,
   "drives": [{"kind": "attach-cdrom", "path": "/Users/me/debian.iso"},
              {"kind": "disk", "index": 0, "size": "64G"}, {"kind": "new-disk", "size": "32G"},
-             {"kind": "attach-disk", "path": "/Users/me/data.raw"}, {"kind": "cdrom", "index": 0}]}}
+             {"kind": "attach-disk", "path": "/Users/me/data.raw"}, {"kind": "cdrom", "index": 0}],
+  "shares": [{"name": "Projects", "path": "/Users/me/Projects", "read_only": true}]}}
 ```
+
+`shares` is every folder of the Mac the VM is to have.
 
 `drives` is every drive the VM is to have, in the order it tries them at start. One it has and the
 list does not name is detached. `index` counts among the disks, or the CD-ROMs, as they were shown.
@@ -226,8 +235,14 @@ With an ISO and no window the
 installation runs on the serial console, which Debian's installer can do; one with only a graphical
 installer needs **Window** on, and someone at the Mac.
 
+**Upload ISO…**, in a server's **Installer images**, sends one from the computer the browser is on to
+that server, also to another Mac. It goes on while the page is open, and is kept in `images`, beside
+the keys, until it is deleted there. A new VM can be made with it, and an existing one have it as a
+CD-ROM.
+
 Before a VM first starts with a file from outside its folder, an administrator has to agree to it,
-here or on the Mac. For installers that need no asking, name a folder of ISOs when starting Atrium:
+here or on the Mac. An uploaded ISO a VM is made with needs no asking. For a folder of others that
+need none, name it when starting Atrium:
 
 ```sh
 atrium serve --images ~/ISOs
@@ -317,6 +332,8 @@ back to one or deletes one; an operator can make one with **Back Up Now**.
 - Atrium has to be running at the time, and the Mac awake. If either comes more than half an hour
   late, a VM in use by then is not shut down, and that backup is left out. One that is off is backed up.
 - The folder has to be there already, so that nothing is written where a disk is not connected.
+- **New VM…**, beside a backup, makes another VM of it, to look something up or to try it out. It has
+  a network address of its own, as a clone has, and the VM the backup is of can go on running.
 - What came of each is in **Recent tasks**, and why the last failed is on the page.
 
 Each is `<folder>/<VM> (<id>)/<time>/`, with the files in `files/`. To have a VM back whose folder is
@@ -399,9 +416,20 @@ included, and what was changed in one tab is saved with the other's.
 - **Port forwarding** has ports of the Mac lead to the guest's, over TCP and with a NAT network. They
   are open to the programs of that Mac only, at `localhost`. Its dialog saves them by itself, and a
   running VM has them at once. It takes a limina with `limina forward`.
+- **Add ▸ Shared folder…** gives the guest a folder of its Mac. It is at `/media/<name>` in a guest
+  with limina's agent, and read-only unless **Let the guest change it** is on. Without the agent,
+  `mount -t virtiofs limina-<name> <where>` does it. In the guest its files belong to the number the
+  Mac's user has, mostly 501: other users there can read them as on the Mac, and change them with
+  `sudo`. Whoever starts the VM next is asked to agree to
+  the folder. A VM that has one cannot be suspended.
 - Otherwise a VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
-- A disk only grows, and only a raw image. The guest's partition and file system are grown in the
-  guest.
+- A disk only grows, and only a raw image. The guest's partition and file system come after it: once
+  the VM runs again, **Grow…** beside the disk on its **Summary** gives them the new space, while
+  they are in use. It takes limina's agent in the guest, a limina with `limina agent --grow`, and
+  ext4, XFS or Btrfs. Only what is free right after the partition is used: with another partition
+  in between, as Debian's installer puts the swap, or with LVM or encryption, the page says so, and
+  it is done with the guest's own tools. A VM made from a system image mostly does all of this by
+  itself when it starts.
 - Detaching leaves the image where it is. The first disk stays attached.
 - **Window** decides whether a start opens one on the Mac. Without it the VM runs in the background,
   reached by its serial console or SSH, and by its **Screen** if that is on. limina needs such a VM

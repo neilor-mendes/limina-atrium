@@ -95,6 +95,7 @@ const ICONS = {
   list: "M5.5 4h8 M5.5 8h8 M5.5 12h8 M2.5 4v.1 M2.5 8v.1 M2.5 12v.1",
   key: "M5.5 7.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M7.7 8.3 13.5 2.5 M11 5l2 2",
   down: "M4 6.5 8 10.5l4-4",
+  folder: "M2 4h4l1.5 1.5H14v7H2z",
   general: "M2.5 3.5h11v9h-11z M5 6.5h6 M5 9.5h4",
   mem: "M1.5 5h13v6h-13z M4.5 7v2 M7 7v2 M9.5 7v2 M12 7v2",
   menu: "M2.5 4.5h11 M2.5 8h11 M2.5 11.5h11",
@@ -149,7 +150,7 @@ const STATES = {
 };
 
 // Ask something that has to be answered first. Answers "yes", "other", or "" for cancel.
-function ask(title, text, yes, { danger = false, other = "" } = {}) {
+function ask(title, text, yes, { danger = false, other = "", only = false } = {}) {
   const dialog = element("dialog", "dialog max-w-md");
   const heading = element("h2", "text-heading wrap-anywhere", title);
   heading.id = "ask-title";
@@ -162,7 +163,7 @@ function ask(title, text, yes, { danger = false, other = "" } = {}) {
     form.append(at);
     return at;
   };
-  button("", "Cancel", "").autofocus = true;
+  if (!only) button("", "Cancel", "").autofocus = true;
   if (other) button("other", other, "btn-danger");
   button("yes", yes, danger ? "btn-destroy" : "btn-primary");
   dialog.append(heading, element("p", "mt-2 mb-6 wrap-anywhere whitespace-pre-wrap text-muted", text), form);
