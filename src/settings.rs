@@ -163,6 +163,9 @@ struct Network {
     mode: Option<String>,
     #[serde(default)]
     ssh_port: u16,
+    /// As `8080:80`.
+    #[serde(default, rename = "forward")]
+    forwards: Vec<String>,
     uplink: Option<String>,
     #[serde(default)]
     mac: String,
@@ -178,6 +181,32 @@ impl Network {
         }
     }
 }
+
+/// A TCP port of the Mac, for itself only, that leads to one of the guest's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    pub host: u16,
+    pub guest: u16,
+}
+
+impl std::fmt::Display for Forward {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}:{}", self.host, self.guest)
+    }
+}
+
+impl Forward {
+    fn from(text: &str) -> Option<Self> {
+        let (host, guest) = text.split_once(':')?;
+        Some(Self {
+            host: host.parse().ok()?,
+            guest: guest.parse().ok()?,
+        })
+    }
+}
+
+/// More than anyone has use for.
+const MAX_FORWARDS: usize = 50;
 
 /// The most networks limina gives a VM.
 const MAX_NETWORKS: usize = 8;
@@ -246,6 +275,7 @@ pub struct Settings {
     pub more_networks: Vec<Net>,
     /// 0 is any free port. Used with NAT, and kept without.
     pub ssh_port: u16,
+    pub forwards: Vec<Forward>,
     pub tpm: bool,
     /// Whether there is a TPM to reset yet.
     pub tpm_state: bool,
@@ -416,6 +446,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
     });
     let folder = bundle.file_stem().unwrap_or_default();
     let (network, ssh_port) = (def.network(), def.ssh_port());
+    let forwards = def.forwards();
     let more_networks = def.more_networks().iter().map(Network::net).collect();
     let order = def.order();
     let (hardware, display) = (def.hardware, def.display);
@@ -443,6 +474,7 @@ pub fn read(bundle: &Path) -> Result<Settings> {
         network,
         more_networks,
         ssh_port,
+        forwards,
         tpm: hardware.tpm,
         tpm_state: bundle.join(TPM).exists(),
         machine: or(hardware.machine, &MACHINES),
@@ -495,6 +527,13 @@ impl Definition {
     pub fn ssh_port(&self) -> u16 {
         let kept = self.network_off.as_ref().or(self.networks.first());
         kept.map_or(0, |n| n.ssh_port)
+    }
+
+    /// The ports of the Mac that lead to the guest's, beside the SSH port.
+    pub fn forwards(&self) -> Vec<Forward> {
+        let kept = self.network_off.as_ref().or(self.networks.first());
+        let all = kept.iter().flat_map(|n| &n.forwards);
+        all.filter_map(|f| Forward::from(f)).collect()
     }
 
     /// Every drive in the order limina has the VM try them: those `[boot] order` names, then the
@@ -872,6 +911,57 @@ fn set(doc: &mut DocumentMut, def: &Definition, change: &Change) -> Result<()> {
     if let Some(more) = &change.more_networks {
         set_more_networks(doc, def, *net != Net::None, more)?;
     }
+    Ok(())
+}
+
+/// Have these ports of the Mac lead to the guest's, and no others. A running VM has them once
+/// `apply` is through, and one that is not with its next start.
+pub fn set_forwards(
+    bundle: &Path,
+    forwards: &[Forward],
+    apply: impl FnOnce() -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let (text, def) = definition(bundle)?;
+    let refuse = |why: String| Err(Refusal::Conflict(why));
+    if def.network() != Net::Nat {
+        return refuse("Only a VM with a NAT network has ports forwarded to it.".into());
+    }
+    if forwards.len() > MAX_FORWARDS {
+        return refuse(format!(
+            "A VM can have up to {MAX_FORWARDS} forwarded ports."
+        ));
+    }
+    for (i, f) in forwards.iter().enumerate() {
+        if f.host < 1024 || f.guest == 0 {
+            return refuse(
+                "A port on the Mac is from 1024 to 65535, and one in the guest from 1.".into(),
+            );
+        }
+        if f.host == def.ssh_port() {
+            return refuse(format!("Port {} is the VM's SSH port.", f.host));
+        }
+        if forwards[..i].iter().any(|other| other.host == f.host) {
+            return refuse(format!("Port {} of the Mac is there twice.", f.host));
+        }
+    }
+    let mut doc: DocumentMut = text.parse().context("vm.toml does not parse")?;
+    let net = entries(&mut doc, "network")?
+        .get_mut(0)
+        .context("no network")?;
+    if forwards.is_empty() {
+        net.remove("forward");
+    } else {
+        let all: toml_edit::Array = forwards.iter().map(Forward::to_string).collect();
+        put(net, "forward", value(all));
+    }
+    let text = doc.to_string();
+    parse(&text)?;
+    // Held until it is written, so that a start has either all of it or nothing.
+    let stopped = hold_stopped(bundle)?;
+    if stopped.is_none() {
+        apply()?;
+    }
+    write(bundle, &text)?;
     Ok(())
 }
 
@@ -1686,7 +1776,7 @@ order = ["cd.iso", "disks/root.raw", "disks/two.raw"]
             "reclaim": "moderate", "ipa_granule": "4k", "serial_console": "off", "window": true,
             "screen": false, "resolution": "host", "notch": "avoid", "edge_hold": "standard",
             "metal_transport": false, "metal_possible": true, "network": {"mode": "nat"}, "more_networks": [],
-            "ssh_port": 0, "tpm": false, "tpm_state": false, "machine": "acpi",
+            "ssh_port": 0, "forwards": [], "tpm": false, "tpm_state": false, "machine": "acpi",
             "nested_virt": false, "snd": true, "snd_short_steps": true,
         });
         assert_eq!(shown(&vm), want);

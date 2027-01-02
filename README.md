@@ -151,6 +151,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `GET /api/log.csv?find=…` | all of it as a file |
 | `GET /api/vms/{id}/settings` | its settings and drives, and the `revision` they were read at |
 | `POST /api/vms/{id}/settings` | save a change; answers the settings after it |
+| `POST /api/vms/{id}/forwards` | body `{"forwards": [{"host": 8080, "guest": 80}]}` has these ports of the Mac lead to the guest's, and no others; also of a running VM |
 | `GET /api/vms/{id}/console` | a WebSocket with the VM's serial line: see below |
 | `GET /api/vms/{id}/screen` | a WebSocket with pictures of its screen; a trial, and it will change |
 | `GET /api/me` | the name and role of the key this is asked with |
@@ -230,7 +231,8 @@ a key may use everything in that folder, so keep only installers there.
 **Clone…**, in Actions or with the right button on a VM, makes another VM like a stopped one. It has
 a copy of every disk the VM writes to, those outside its folder too; on the library's own volume
 that is instant and takes no room until either VM writes. Its id and MAC address are made anew, a VM
-with a pinned SSH port gives its clone the next free one, and passkeys are not copied. Its TPM is,
+with a pinned SSH port gives its clone the next free one, and passkeys and forwarded ports are not
+copied. Its TPM is,
 since an encrypted guest may not start without it: reset it in Hardware if it need not be. limina
 lets a clone start as it does any VM made on the Mac, so one nobody has agreed to start there is not
 cloned, nor a disk outside its folder nobody agreed to. What it only reads, as shared folders and
@@ -355,7 +357,10 @@ included, and what was changed in one tab is saved with the other's.
   The first has the SSH port, and turning it off turns off the others. It takes a limina that gives
   a VM several; an older one uses the first and says so. limina asks on the Mac before a VM joins a
   network it was not on before.
-- A VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
+- **Port forwarding** has ports of the Mac lead to the guest's, over TCP and with a NAT network. They
+  are open to the programs of that Mac only, at `localhost`. Its dialog saves them by itself, and a
+  running VM has them at once. It takes a limina with `limina forward`.
+- Otherwise a VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
 - A disk only grows, and only a raw image. The guest's partition and file system are grown in the
   guest.
 - Detaching leaves the image where it is. The first disk stays attached.

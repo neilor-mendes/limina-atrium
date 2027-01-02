@@ -25,7 +25,7 @@ use crate::catalogue::{self, Image, Setup};
 use crate::clone;
 use crate::limina::{self, State, Vm};
 use crate::mac::{self, Mac};
-use crate::settings::{self, Change, Drive, SerialConsole, Settings};
+use crate::settings::{self, Change, Drive, Forward, SerialConsole, Settings};
 use crate::snapshots::{self, Aside, Snapshot};
 use crate::usage::{self, Series, Span};
 
@@ -717,6 +717,49 @@ impl Control {
         Ok(settings::read(&path)?)
     }
 
+    /// Have these ports of the Mac lead to the guest's, at once if the VM is running.
+    pub fn set_forwards(&self, id: &str, forwards: &[Forward]) -> Result<Settings, Refusal> {
+        let _alone = self.editing.lock().unwrap_or_else(|p| p.into_inner());
+        let vm = self.find(id)?;
+        self.ensure_not_cloned(&vm)?;
+        let mut asking = Command::new(&self.limina);
+        asking.args(["forward", "--help"]);
+        let knows = asking.output().context("asking limina what it can")?;
+        if !knows.status.success() {
+            return Err(Refusal::Conflict(
+                "The Limina on that Mac is too old to forward ports. Install a newer one there."
+                    .into(),
+            ));
+        }
+        settings::set_forwards(&vm.path, forwards, || {
+            let all: Vec<String> = forwards.iter().map(Forward::to_string).collect();
+            let all = match all.is_empty() {
+                true => "none".into(),
+                false => all.join(","),
+            };
+            let mut command = Command::new(&self.limina);
+            command.arg("forward").arg(&vm.path).arg("--set").arg(all);
+            let output = tempfile::tempfile().context("a file for the command's output")?;
+            run_until(command, output, START_WAIT, || false).map_err(|e| match format!("{e:#}") {
+                why if why.contains("unknown request") => Refusal::Conflict(format!(
+                    "{} was started by an older Limina. Shut it down to change its ports.",
+                    vm.name
+                )),
+                why => {
+                    let taken = |f: &&Forward| {
+                        why.contains(&format!("forwarding port {} ", f.host))
+                            && why.contains("in use")
+                    };
+                    Refusal::Conflict(match forwards.iter().find(taken) {
+                        Some(f) => format!("Another program on that Mac has port {}.", f.host),
+                        None => why,
+                    })
+                }
+            })
+        })?;
+        Ok(settings::read(&vm.path)?)
+    }
+
     /// The firmware limina gives a VM with a window: beside it in the app, or in its build folder.
     fn firmware(&self) -> Option<PathBuf> {
         let limina = self.limina.canonicalize().ok()?;
@@ -883,8 +926,12 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn free_port(from: u16, vms: &[Vm]) -> u16 {
     let taken: Vec<u16> = vms
         .iter()
-        .flat_map(|vm| [vm.ssh_port, settings::pinned_port(&vm.path)])
-        .flatten()
+        .flat_map(|vm| {
+            let forwards = settings::definition(&vm.path).map(|(_, def)| def.forwards());
+            let forwards = forwards.unwrap_or_default().into_iter().map(|f| f.host);
+            let ssh = [vm.ssh_port, settings::pinned_port(&vm.path)];
+            ssh.into_iter().flatten().chain(forwards)
+        })
         .collect();
     (from..=u16::MAX)
         .skip(1)
@@ -1037,6 +1084,8 @@ if ($verb eq 'create') {
     open(my $p, '>', "$vm/run/supervisor.pid"); print $p "$$\n"; close $p;
     $SIG{TERM} = -e "$vm/obliging" ? sub { exit 0 } : 'IGNORE';
     sleep 30;
+} elsif ($verb eq 'forward') {
+    if (-e "$vm/taken") { print STDERR "Error: forwarding port 8080 to 80: Address already in use\n"; exit 1; }
 } elsif ($verb eq 'suspend' && -e "$vm/restless") {
     print STDERR "Error: it was not suspended\n"; exit 1;
 } elsif ($verb eq 'suspend') {
@@ -1091,6 +1140,62 @@ if ($verb eq 'create') {
         control.go_back("u", &then.id).unwrap();
         control.remove_snapshot("u", &then.id).unwrap();
         assert_eq!(control.snapshots("u").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_port_leads_to_the_guest_at_once_or_at_the_next_start() {
+        let lib = tempfile::tempdir().unwrap();
+        let vm = bundle(lib.path(), "vm", "u");
+        let control = fake(lib.path());
+        let list = |all: &[(u16, u16)]| -> Vec<Forward> {
+            let one = |&(host, guest)| Forward { host, guest };
+            all.iter().map(one).collect()
+        };
+        let set = |all: &[(u16, u16)]| control.set_forwards("u", &list(all));
+        let refused = |all: &[(u16, u16)], why: &str| match set(all) {
+            Err(Refusal::Conflict(e)) => assert!(e.contains(why), "{e}"),
+            other => panic!("{other:?}"),
+        };
+        refused(&[(8080, 80)], "NAT");
+        let toml = vm.join("vm.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let net = "[[network]] # mine\nmode = \"nat\"\nmac = \"m\"\nssh_port = 2222\n";
+        std::fs::write(&toml, format!("{text}{net}")).unwrap();
+        for (bad, why) in [
+            (&[(80, 80)][..], "from 1024"),
+            (&[(8080, 0)], "from 1024"),
+            (&[(2222, 22)], "SSH port"),
+            (&[(8080, 80), (8080, 81)], "twice"),
+        ] {
+            refused(bad, why);
+        }
+        let calls = || std::fs::read_to_string(lib.path().join("calls")).unwrap_or_default();
+        let now = set(&[(8080, 80), (5432, 5432)]).unwrap();
+        assert_eq!(now.forwards, list(&[(8080, 80), (5432, 5432)]));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let line = "forward = [\"8080:80\", \"5432:5432\"]";
+        assert!(text.contains(line) && text.contains("# mine"), "{text}");
+        assert!(!calls().contains("--set"), "it is not running");
+
+        control.start("u").unwrap();
+        set(&[(8080, 8000)]).unwrap();
+        assert!(calls().contains("forward --set 8080:8000"), "{}", calls());
+        // What the running VM does not take is not kept either.
+        std::fs::write(vm.join("taken"), "").unwrap();
+        refused(&[(8080, 80)], "Another program on that Mac has port 8080.");
+        let kept = control.settings("u").unwrap().forwards;
+        assert_eq!(kept, list(&[(8080, 8000)]));
+        std::fs::remove_file(vm.join("taken")).unwrap();
+        assert!(set(&[]).unwrap().forwards.is_empty());
+        assert!(calls().contains("forward --set none"));
+        control.stop("u", true).unwrap();
+
+        // The clone has none: the two could not run at once.
+        set(&[(8080, 80)]).unwrap();
+        let two = serde_json::from_str(r#"{"name":"two"}"#).unwrap();
+        let two = control.clone_vm("u", two).unwrap().id.unwrap();
+        assert!(control.settings(&two).unwrap().forwards.is_empty());
+        assert!(!set(&[(8080, 80)]).unwrap().forwards.is_empty());
     }
 
     #[test]

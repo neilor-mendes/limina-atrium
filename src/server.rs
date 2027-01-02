@@ -35,7 +35,7 @@ use crate::limina::Vm;
 use crate::login::Chosen;
 use crate::screen;
 use crate::servers::{self, Servers};
-use crate::settings::{Change, Settings};
+use crate::settings::{self, Change, Settings};
 use crate::snapshots::Snapshot;
 use crate::space;
 use crate::tasks::{self, Tasks};
@@ -274,6 +274,7 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/console", get(open_console))
         .route("/api/vms/{id}/screen", get(open_screen))
         .route("/api/vms/{id}/settings", get(settings).post(change))
+        .route("/api/vms/{id}/forwards", post(set_forwards))
         .route("/api/me", get(access::me))
         .route("/api/keys", get(access::list).post(access::create))
         .route("/api/keys/role", post(access::change))
@@ -839,6 +840,21 @@ async fn change(
         .map(Json)
 }
 
+#[derive(Deserialize)]
+struct Forwards {
+    forwards: Vec<settings::Forward>,
+}
+
+async fn set_forwards(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<Forwards>,
+) -> Result<Json<Settings>, Failure> {
+    blocking(app, move |c| c.set_forwards(&id, &body.forwards))
+        .await
+        .map(Json)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,6 +946,7 @@ mod tests {
             ("POST", "/api/servers/x/vms/u/%73tart", Role::Administrator),
             ("POST", "/api/vms/new", Role::Administrator),
             ("POST", "/api/transfers", Role::Administrator),
+            ("POST", "/api/vms/no/forwards", Role::Administrator),
             ("POST", "/api/transfers/1/cancel", Role::Administrator),
             ("POST", "/api/vms/transfer/send", Role::Administrator),
             ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),

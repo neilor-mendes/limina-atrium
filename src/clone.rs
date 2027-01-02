@@ -188,6 +188,10 @@ pub fn with_identity(
             settings::put(network, "mac", value(mac));
         }
         let port = ports.next().expect("no end to them");
+        // Two VMs cannot have one port, and nobody would know which others the clone had.
+        if !moved {
+            network.remove("forward");
+        }
         if network.contains_key("ssh_port") {
             settings::put(network, "ssh_port", value(i64::from(port)));
         }

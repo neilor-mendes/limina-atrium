@@ -387,10 +387,64 @@ function rowsOf(which) {
     const starts = drives.length > 1 && d === first && !say.note;
     return { ...say, id: idOf(d), name: nameOf(d), parts: [...say.parts, starts && "starts first"].filter(Boolean), acts: say.acts.map((act) => ({ ...act, locked: shown.open !== "all" })) };
   });
-  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...cards.map(describeCard));
+  out.splice(out.findIndex((r) => r.id === "network") + 1, 0, ...forwardsRow(), ...cards.map(describeCard));
   out.splice(2, 0, ...listed);
   return out;
 }
+
+// The ports forwarded to the guest. They are saved by their own dialog, as a running VM takes them
+// too. A server that does not know them says nothing of them.
+function forwardsRow() {
+  if (!shown.forwards) return [];
+  const nat = shown.network.mode === "nat";
+  const parts = shown.forwards.map((f) => `${f.host} → ${f.guest}`);
+  return [{ id: "forwards", icon: "right", name: "Port forwarding", parts: [nat ? parts.join(", ") || "None" : "Needs a NAT network"], note: "", acts: [{ title: "Edit…", does: editForwards, locked: !nat || !may(role, "administrator") }] }];
+}
+
+function forwardRow(f = { host: "", guest: "" }) {
+  const port = (value, label, min) => h("input", { class: "field", type: "number", min, max: 65535, required: true, value: String(value), "aria-label": label });
+  const at = h("li", { class: "grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2" }, port(f.host, "Port on the Mac", 1024), icon("right", "text-muted"), port(f.guest, "Port in the guest", 1), h("button", { type: "button", class: "btn btn-plain btn-icon", "aria-label": "Remove this port" }, icon("close")));
+  at.querySelector("button").onclick = () => (at.remove(), drawForwards());
+  return at;
+}
+function drawForwards() {
+  const none = !$("forwards-list").children.length;
+  $("forwards-heads").hidden = none;
+  $("forwards-none").hidden = !none;
+}
+function editForwards() {
+  $("forwards-list").replaceChildren(...shown.forwards.map(forwardRow));
+  $("forwards-error").textContent = "";
+  $("forwards-save").disabled = false;
+  drawForwards();
+  $("forwards").showModal();
+  return new Promise((done) => $("forwards").addEventListener("close", done, { once: true }));
+}
+$("forwards-add").onclick = () => {
+  $("forwards-list").append(forwardRow());
+  drawForwards();
+  $("forwards-list").lastChild.querySelector("input").focus();
+};
+$("forwards-cancel").onclick = () => $("forwards").close();
+$("forwards-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const forwards = [...$("forwards-list").children].map((at) => {
+    const [host, guest] = [...at.querySelectorAll("input")].map((one) => Number(one.value));
+    return { host, guest };
+  });
+  $("forwards-error").textContent = "";
+  $("forwards-save").disabled = true;
+  try {
+    const now = await call("POST", vm.path("forwards"), { forwards });
+    // What else was changed on the page is still to be saved.
+    Object.assign(shown, { forwards: now.forwards, revision: now.revision });
+    $("forwards").close();
+  } catch (e) {
+    $("forwards-error").textContent = e instanceof SignedOut ? "You are signed out. Sign in again in another tab." : why(e);
+  } finally {
+    $("forwards-save").disabled = false;
+  }
+};
 
 function describeCard(card) {
   const device = cardDevice(card);
@@ -428,7 +482,7 @@ function draw() {
   const reader = !may(role, "administrator");
   $("note").textContent = reader ? "Your key lets you see these settings. An administrator's can change them." : open === "outside"
     ? "This VM is suspended, and goes on with what it was saved with. Resume it and shut it down to change the settings that are locked."
-    : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings."}`;
+    : `The VM is ${state === "stopping" ? "shutting down" : "running"}. ${dirty ? "Your changes are kept: shut it down to save them." : "Shut it down to change its settings. Port forwarding can change while it runs."}`;
   $("status").textContent = reader ? "" : dirty ? "They apply the next time the VM starts." : "Changes apply the next time the VM starts.";
   $("unsaved").textContent = dirty ? `${many(count, "change")} not saved.` : "";
   $("save").disabled = !dirty || saving || open === "nothing";
