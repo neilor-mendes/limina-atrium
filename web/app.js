@@ -762,6 +762,14 @@ const DO = {
     const [site, vm] = namedBy(at);
     site.act(vm.id, "agent", "Updating the agent");
   },
+  "grow-in-guest": async (at) => {
+    const [site, vm] = namedBy(at);
+    const { mount } = at.dataset;
+    const room = vm.guest?.disks.find((d) => d.mount === mount)?.room_mib;
+    if (!room) return;
+    const text = `Its partition and file system get the ${gb(room * 2 ** 20)} that are free right after them, while the VM runs. They cannot be made smaller again. A backup or snapshot from before lets you go back.`;
+    if (await ask(`Grow ${mount} in ${vm.name}?`, text, "Grow")) site.act(vm.id, "guest-disk", "Growing the disk", { mount });
+  },
   "install-agent": (at) => installAgent(...namedBy(at)),
   pick: (at) => (at.checked ? picked.add(at.dataset.vm) : picked.delete(at.dataset.vm), draw()),
   "pick-all": (at) => {

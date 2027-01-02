@@ -400,12 +400,16 @@ function guestOf(site, vm) {
   const says = { current: "up to date", other: "Limina has another version", old: "too old to update from here" };
   const told = agent ? [version, says[agent.standing]].filter(Boolean).join(", ") : "Not connected";
   const act = canMake(vm) && (agent?.standing === "other" ? button("Update Agent", "", "", { "data-do": "update-agent", ...about }) : (!agent || agent.standing === "old") && button("Install Agent…", "", "", { "data-do": "install-agent", ...about }));
-  const full = disks.map((d) => row(d.mount, [d.mount, small(d.used_mib, d.total_mib, `${gb(d.used_mib * 2 ** 20)} of ${gb(d.total_mib * 2 ** 20)}`)]));
+  const mib = (n) => gb(n * 2 ** 20);
+  // Space its disk has that it does not, as after the disk was made larger.
+  const more = (d) => d.room_mib > 0 && h("p", { class: "hint mt-1 whitespace-normal" }, `${mib(d.room_mib)} more on its disk. ${d.stuck || ""}`);
+  const grow = (d) => d.room_mib > 0 && !d.stuck && canMake(vm) && h("div", { class: "flex justify-end" }, button("Grow…", "", "", { "data-do": "grow-in-guest", "data-mount": d.mount, "aria-label": `Grow ${d.mount}`, ...about }));
+  const full = disks.map((d) => row(d.mount, [d.mount, h("div", null, small(d.used_mib, d.total_mib, `${mib(d.used_mib)} of ${mib(d.total_mib)}`), more(d)), grow(d)]));
   return h("section", { class: "panel", "data-key": "guest" },
     h("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-line pr-2" }, h("h2", { class: "panel-title border-0" }, "Guest"), act),
     facts([["Agent", told], ["Host name", hostname], ["Kernel", kernel], ...nics.map((n) => [n.name, n.addresses.join(", ")])]),
     !agent && h("p", { class: "hint px-4 pb-4" }, "With Limina's agent, a guest says here how full its disks are and what its addresses are, and can be shut down more reliably."),
-    full.length > 0 && table(["Disk in the guest", "Used"], full));
+    full.length > 0 && table(["Disk in the guest", "Used", h("span", { class: "sr-only" }, "Actions")], full));
 }
 
 // The ISOs a server offers for new VMs. `uploads` are those on their way there from this page.

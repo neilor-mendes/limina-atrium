@@ -303,6 +303,7 @@ pub fn router(app: App, door: Door) -> Router {
         .route("/api/vms/{id}/settings", get(settings).post(change))
         .route("/api/vms/{id}/forwards", post(set_forwards))
         .route("/api/vms/{id}/agent", get(agent_command).post(update_agent))
+        .route("/api/vms/{id}/guest-disk", post(grow_in_guest))
         .route("/api/me", get(access::me))
         .route("/api/keys", get(access::list).post(access::create))
         .route("/api/keys/role", post(access::change))
@@ -739,6 +740,21 @@ async fn update_agent(State(app): State<App>, Path(id): Path<String>) -> Result<
     blocking(app, move |c| c.update_agent(&id)).await.map(Json)
 }
 
+#[derive(Deserialize)]
+struct Mount {
+    mount: String,
+}
+
+async fn grow_in_guest(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<Mount>,
+) -> Result<Json<Vm>, Failure> {
+    blocking(app, move |c| c.grow_in_guest(&id, &body.mount))
+        .await
+        .map(Json)
+}
+
 async fn agent_command(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -994,6 +1010,7 @@ mod tests {
             ("POST", "/api/vms/no/forwards", Role::Administrator),
             ("GET", "/api/vms/no/agent", Role::Administrator),
             ("POST", "/api/vms/no/agent", Role::Administrator),
+            ("POST", "/api/vms/no/guest-disk", Role::Administrator),
             ("POST", "/api/transfers/1/cancel", Role::Administrator),
             ("POST", "/api/vms/transfer/send", Role::Administrator),
             ("GET", "/api/vms/transfer/send/x/0/0", Role::Administrator),

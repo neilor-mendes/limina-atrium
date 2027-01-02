@@ -600,6 +600,7 @@ fn job(method: &Method, path: &str, body: &[u8]) -> Option<Job> {
                 "settings" => "Change settings",
                 "forwards" => "Change port forwarding",
                 "agent" => "Update agent",
+                "guest-disk" => "Grow disk in the guest",
                 "login" => "Change start at login",
                 "hours" => "Change running hours",
                 "labels" => "Change folder and tags",

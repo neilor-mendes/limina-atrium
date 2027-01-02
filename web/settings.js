@@ -745,7 +745,7 @@ async function growDisk(d) {
   const now = d.info.size / GB;
   const to = await enter({
     title: `Grow ${stemOf(d.info.path)}`, label: "New size", unit: "GB", go: "Grow on Save", value: String(least - 1 + Math.max(8, Math.ceil(now / 2))),
-    hint: `It is ${gb(d.info.size)} now, and cannot be made smaller again. The guest sees the new space as unused: its partition and file system have to be grown there.`,
+    hint: `It is ${gb(d.info.size)} now, and cannot be made smaller again. The guest sees the new space as unused. With Limina’s agent in it, Grow… beside the disk on the VM’s Summary gives it to the file system; else that is done in the guest.`,
     check: (text) => wholeGb(text, least), warn: (text) => roomFor(text - now),
   });
   if (to) d.drive.size = `${Number(to)}G`;

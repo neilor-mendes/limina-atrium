@@ -131,6 +131,7 @@ the fingerprint you compared, and does not send the key to one that shows anothe
 | `POST /api/vms/{id}/agree` | body `{"agree": "…"}` starts it and agrees to what a refused start said: see below |
 | `POST /api/vms/{id}/stop` | body `{}` asks the guest to power off, `{"force": true}` ends it now |
 | `POST /api/vms/{id}/agent` | have limina put its own agent in the place of the running guest's |
+| `POST /api/vms/{id}/guest-disk` | body `{"mount": "/"}` has the running guest give that file system the space beside it |
 | `GET /api/vms/{id}/agent` | the command that installs it over SSH, for a guest without one |
 | `POST /api/vms/{id}/suspend` | write its session to the disk; answers once that is under way |
 | `GET`, `POST /api/vms/{id}/login` | body `{"on": true}` starts it at login; `atrium` says whether Atrium is |
@@ -422,8 +423,13 @@ included, and what was changed in one tab is saved with the other's.
   `sudo`. Whoever starts the VM next is asked to agree to
   the folder. A VM that has one cannot be suspended.
 - Otherwise a VM has to be stopped. A suspended one lets only its name, colour, reclaim and SSH port change.
-- A disk only grows, and only a raw image. The guest's partition and file system are grown in the
-  guest.
+- A disk only grows, and only a raw image. The guest's partition and file system come after it: once
+  the VM runs again, **Grow…** beside the disk on its **Summary** gives them the new space, while
+  they are in use. It takes limina's agent in the guest, a limina with `limina agent --grow`, and
+  ext4, XFS or Btrfs. Only what is free right after the partition is used: with another partition
+  in between, as Debian's installer puts the swap, or with LVM or encryption, the page says so, and
+  it is done with the guest's own tools. A VM made from a system image mostly does all of this by
+  itself when it starts.
 - Detaching leaves the image where it is. The first disk stays attached.
 - **Window** decides whether a start opens one on the Mac. Without it the VM runs in the background,
   reached by its serial console or SSH, and by its **Screen** if that is on. limina needs such a VM

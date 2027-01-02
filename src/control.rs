@@ -45,6 +45,9 @@ type Fetch = fn(&Image, &dyn Fn(String)) -> Result<PathBuf>;
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
 /// How long the guest may take to try a new agent, and that one to connect.
 const AGENT_WAIT: Duration = Duration::from_secs(60);
+/// How long a guest has to grow a file system before it is left to go on by itself: less than one
+/// Atrium waits for another.
+const GROW_WAIT: Duration = Duration::from_secs(35);
 /// How long a clone may take to be over before it is answered as under way.
 const CLONE_WAIT: Duration = Duration::from_secs(5);
 /// How much of what the command printed goes into an error.
@@ -971,6 +974,26 @@ impl Control {
         Ok(limina::read(&vm.path))
     }
 
+    /// Have the guest give the file system mounted there the space its disk was grown by.
+    pub fn grow_in_guest(&self, id: &str, mount: &str) -> Result<Vm, Refusal> {
+        let vm = self.find(id)?;
+        let conflict = |why: &str| Refusal::Conflict(format!("{}: {why}", vm.name));
+        growable(vm.guest.as_ref(), mount).map_err(|why| conflict(&why))?;
+        let mut command = Command::new(&self.limina);
+        command.arg("agent").arg(&vm.path).args(["--grow", mount]);
+        let output = tempfile::tempfile().context("a file for the command's output")?;
+        run_until(command, output, GROW_WAIT, || false).map_err(|e| {
+            let said = format!("{e:#}");
+            conflict(&said.replace(&format!("grow-disk {mount}: "), ""))
+        })?;
+        let now = limina::read(&vm.path);
+        // The guest tells of its new size before it says that it is done.
+        match growable(now.guest.as_ref(), mount) {
+            Ok(()) => Err(conflict("the guest has not said yet that it is done")),
+            Err(_) => Ok(now),
+        }
+    }
+
     /// What installs the agent in a guest over SSH, to be run in a terminal on this Mac: ssh and
     /// sudo may ask for passwords, which are not Atrium's to see.
     pub fn agent_command(&self, id: &str) -> Result<String, Refusal> {
@@ -1117,6 +1140,19 @@ fn trash(path: &Path) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("It could not be moved to the Trash: {e}"))
 }
 
+/// Whether the guest told of space that this file system could be given.
+fn growable(guest: Option<&limina::Guest>, mount: &str) -> Result<(), String> {
+    let disks = guest.map_or(&[][..], |g| &g.disks);
+    let Some(disk) = disks.iter().find(|d| d.mount == mount) else {
+        return Err("its guest tells of no such file system".into());
+    };
+    match (&disk.stuck, disk.room_mib) {
+        (Some(why), _) => Err(why.clone()),
+        (None, None) => Err(format!("there is no space for {mount} to grow into")),
+        (None, Some(_)) => Ok(()),
+    }
+}
+
 /// Run `command` with its output to `out`, until `done` or `wait` is over. It goes on by itself
 /// after that. An error is a command that failed first, with the end of what it printed.
 fn run_until(
@@ -1246,6 +1282,41 @@ if ($verb eq 'create') {
             Ok(image.id.into())
         };
         control
+    }
+
+    #[test]
+    fn only_a_file_system_with_space_beside_it_grows() {
+        let disk = |mount: &str, room_mib, stuck: Option<&str>| limina::GuestDisk {
+            mount: mount.into(),
+            used_mib: 1,
+            total_mib: 2,
+            room_mib,
+            stuck: stuck.map(Into::into),
+        };
+        let guest = limina::Guest {
+            disks: vec![
+                disk("/boot", None, None),
+                disk("/", Some(9), None),
+                disk("/srv", Some(9), Some("swap is in between")),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(growable(Some(&guest), "/"), Ok(()));
+        for (mount, why) in [
+            ("/boot", "no space"),
+            ("/srv", "in between"),
+            ("--install", "no such"),
+        ] {
+            let said = growable(Some(&guest), mount).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        }
+        assert!(growable(None, "/").is_err());
+        let lib = tempfile::tempdir().unwrap();
+        bundle(lib.path(), "vm", "u");
+        match fake(lib.path()).grow_in_guest("u", "/") {
+            Err(Refusal::Conflict(why)) => assert!(why.contains("no such"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
